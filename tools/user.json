@@ -1,0 +1,14 @@
+{
+  "package": "com.example.app",
+  "entity": "User",
+  "feature": "user",
+  "table": "users",
+  "endpoint": "users",
+  "database": "com.example.app.core.database.AppDatabase",
+  "fields": [
+    { "name": "id", "type": "Long", "primary": true },
+    { "name": "name", "type": "String" },
+    { "name": "email", "type": "String?" },
+    { "name": "createdAt", "type": "String", "json": "created_at" }
+  ]
+}

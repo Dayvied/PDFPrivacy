@@ -1,0 +1,15 @@
+{
+  "package": "com.press.pdfeditor",
+  "entity": "Profile",
+  "feature": "profile",
+  "table": "profile",
+  "endpoint": "profiles",
+  "database": "com.example.app.core.database.AppDatabase",
+  "fields": [
+    { "name": "id", "type": "Long", "primary": true },
+    { "name": "profileName", "type": "String" },
+    { "name": "profileEmail", "type": "String?" },
+	{ "name": "phoneNo", "type": "String?" },
+    { "name": "createdAt", "type": "String", "json": "created_at" }
+  ]
+}

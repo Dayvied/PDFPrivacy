@@ -145,15 +145,41 @@ fun PdfViewerScreen(viewModel: PdfViewModel) {
 
     fun placeSignature(uriString: String) {
         val page = pendingSignaturePage
-        val (width, height) = viewModel.defaultSignatureSize(page)
+        val targetWidth = 0.28f
+        var bitmapAspect = 2.5f
+        try {
+            val uri = Uri.parse(uriString)
+            val inputStream = if (uri.scheme == "file") {
+                val path = uri.path
+                if (path != null) java.io.FileInputStream(java.io.File(path)) else null
+            } else {
+                context.contentResolver.openInputStream(uri)
+            }
+            inputStream?.use { stream ->
+                val options = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                android.graphics.BitmapFactory.decodeStream(stream, null, options)
+                if (options.outWidth > 0 && options.outHeight > 0) {
+                    bitmapAspect = options.outWidth.toFloat() / options.outHeight.toFloat()
+                }
+            }
+        } catch (_: Exception) {}
+
+        val pageSize = uiState.pageSizes.getOrNull(page)
+        val pageAspect = if (pageSize != null && pageSize.height > 0) {
+            pageSize.width.toFloat() / pageSize.height.toFloat()
+        } else 1f
+
+        val calculatedWidth = targetWidth
+        val calculatedHeight = (calculatedWidth / bitmapAspect) * pageAspect
         val spot = pendingSignatureSpot ?: Offset(0.55f, 0.78f)
+
         val annotation = Annotation.ImageAnnotation(
             pageIndex = page,
             uriString = uriString,
-            x = spot.x.coerceIn(0f, 1f - width),
-            y = spot.y.coerceIn(0f, 1f - height),
-            width = width,
-            height = height
+            x = (spot.x - calculatedWidth / 2f).coerceIn(0f, 1f - calculatedWidth),
+            y = (spot.y - calculatedHeight / 2f).coerceIn(0f, 1f - calculatedHeight),
+            width = calculatedWidth,
+            height = calculatedHeight
         )
         viewModel.addAnnotation(page, annotation)
         selectedAnnotationId = annotation.id
@@ -191,13 +217,39 @@ fun PdfViewerScreen(viewModel: PdfViewModel) {
     ) { uri: Uri? ->
         uri?.let { imgUri ->
             val persisted = viewModel.persistImage(context, imgUri)
+            var bitmapAspect = 1f
+            try {
+                val parsed = Uri.parse(persisted)
+                val inputStream = if (parsed.scheme == "file") {
+                    val path = parsed.path
+                    if (path != null) java.io.FileInputStream(java.io.File(path)) else null
+                } else {
+                    context.contentResolver.openInputStream(parsed)
+                }
+                inputStream?.use { stream ->
+                    val options = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    android.graphics.BitmapFactory.decodeStream(stream, null, options)
+                    if (options.outWidth > 0 && options.outHeight > 0) {
+                        bitmapAspect = options.outWidth.toFloat() / options.outHeight.toFloat()
+                    }
+                }
+            } catch (_: Exception) {}
+
+            val pageSize = uiState.pageSizes.getOrNull(pendingImagePage)
+            val pageAspect = if (pageSize != null && pageSize.height > 0) {
+                pageSize.width.toFloat() / pageSize.height.toFloat()
+            } else 1f
+
+            val width = pendingImageRect.width.coerceAtLeast(0.18f)
+            val height = (width / bitmapAspect) * pageAspect
+
             val annotation = Annotation.ImageAnnotation(
                 pageIndex = pendingImagePage,
                 uriString = persisted,
-                x = pendingImageRect.left,
-                y = pendingImageRect.top,
-                width = pendingImageRect.width,
-                height = pendingImageRect.height
+                x = pendingImageRect.left.coerceIn(0f, 1f - width),
+                y = pendingImageRect.top.coerceIn(0f, 1f - height),
+                width = width,
+                height = height
             )
             viewModel.addAnnotation(pendingImagePage, annotation)
             selectedAnnotationId = annotation.id
@@ -1223,7 +1275,7 @@ fun PdfPageView(
                                 bitmap = stampBitmap.asImageBitmap(),
                                 contentDescription = "Signature or Image",
                                 modifier = Modifier.fillMaxSize(),
-                                contentScale = ContentScale.FillBounds,
+                                contentScale = ContentScale.Fit,
                                 filterQuality = FilterQuality.High
                             )
                         }
@@ -1248,11 +1300,17 @@ fun PdfPageView(
                                     .align(Alignment.BottomEnd)
                                     .size(16.dp)
                                     .background(Color.Blue, RoundedCornerShape(2.dp))
-                                    .pointerInput(ann.id + "_resize") {
+                                    .pointerInput(ann.id + "_resize", layoutWidth, layoutHeight) {
                                         detectDragGestures(
                                             onDrag = { change, dragAmount ->
-                                                boxWidth += dragAmount.x
-                                                boxHeight += dragAmount.y
+                                                val bitmapRatio = if (stampBitmap != null && stampBitmap.height > 0) {
+                                                    (stampBitmap.width.toFloat() / stampBitmap.height.toFloat()) * (layoutHeight / layoutWidth)
+                                                } else {
+                                                    boxWidth / boxHeight.coerceAtLeast(1f)
+                                                }
+                                                val newWidth = (boxWidth + dragAmount.x).coerceAtLeast(30f)
+                                                boxWidth = newWidth
+                                                boxHeight = newWidth / bitmapRatio
                                                 change.consume()
                                             },
                                             onDragEnd = {

@@ -8,6 +8,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -81,10 +83,15 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Paint
+import androidx.compose.ui.graphics.PaintingStyle
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -105,6 +112,8 @@ import com.press.pdfeditor.viewmodel.PdfViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.sqrt
 import kotlin.math.max
 import kotlin.math.min
 
@@ -665,7 +674,8 @@ fun SignaturePickerDialog(
                                             modifier = Modifier
                                                 .height(50.dp)
                                                 .width(120.dp),
-                                            contentScale = ContentScale.Fit
+                                            contentScale = ContentScale.Fit,
+                                            filterQuality = FilterQuality.High
                                         )
                                     } else {
                                         Text("Signature ${index + 1}")
@@ -715,39 +725,43 @@ fun SignaturePadDialog(
                             .fillMaxSize()
                             .onSizeChanged { padSize = it }
                             .pointerInput(Unit) {
-                                detectDragGestures(
-                                    onDragStart = { offset ->
-                                        currentStroke = listOf(offset)
-                                    },
-                                    onDrag = { change, _ ->
-                                        currentStroke = currentStroke + change.position
-                                    },
-                                    onDragEnd = {
-                                        if (currentStroke.size > 1) {
-                                            strokes = strokes + listOf(currentStroke)
+                                awaitEachGesture {
+                                    val down = awaitFirstDown()
+                                    val stroke = mutableListOf<Offset>()
+                                    filterAndAddPoint(down.position, stroke)
+                                    currentStroke = stroke.toList()
+
+                                    do {
+                                        val event = awaitPointerEvent()
+                                        val change = event.changes.firstOrNull() ?: break
+                                        if (change.pressed) {
+                                            val historical = change.historical
+                                            for (h in historical) {
+                                                filterAndAddPoint(h.position, stroke)
+                                            }
+                                            filterAndAddPoint(change.position, stroke)
+                                            change.consume()
+                                            currentStroke = stroke.toList()
                                         }
-                                        currentStroke = emptyList()
-                                    },
-                                    onDragCancel = {
-                                        currentStroke = emptyList()
+                                    } while (event.changes.any { it.pressed })
+
+                                    if (stroke.size > 1) {
+                                        strokes = strokes + listOf(stroke.toList())
                                     }
-                                )
+                                    currentStroke = emptyList()
+                                }
                             }
                     ) {
                         Canvas(modifier = Modifier.fillMaxSize()) {
                             val allStrokes = if (currentStroke.size > 1) strokes + listOf(currentStroke) else strokes
                             for (points in allStrokes) {
-                                if (points.size > 1) {
-                                    val path = Path().apply {
-                                        moveTo(points[0].x, points[0].y)
-                                        for (i in 1 until points.size) {
-                                            lineTo(points[i].x, points[i].y)
-                                        }
-                                    }
+                                if (points.isNotEmpty()) {
+                                    //val path = createComposeSmoothPath(points)
+                                    val path = smoothPath(points)
                                     drawPath(
                                         path = path,
                                         color = Color.Black,
-                                        style = Stroke(width = 6f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                                        style = Stroke(width = 8f, cap = StrokeCap.Round, join = StrokeJoin.Round)
                                     )
                                 }
                             }
@@ -769,7 +783,7 @@ fun SignaturePadDialog(
                 onClick = {
                     val width = padSize.width.coerceAtLeast(1)
                     val height = padSize.height.coerceAtLeast(1)
-                    val scale = 2f
+                    val scale = 4f
                     val bitmap = Bitmap.createBitmap(
                         (width * scale).toInt(),
                         (height * scale).toInt(),
@@ -778,20 +792,22 @@ fun SignaturePadDialog(
                     val canvas = android.graphics.Canvas(bitmap)
                     val paint = android.graphics.Paint().apply {
                         color = android.graphics.Color.BLACK
-                        strokeWidth = 8f
+                        strokeWidth = 6f * scale
                         style = android.graphics.Paint.Style.STROKE
                         strokeCap = android.graphics.Paint.Cap.ROUND
                         strokeJoin = android.graphics.Paint.Join.ROUND
                         isAntiAlias = true
+                        isDither = true
                     }
-                    for (points in strokes) {
-                        for (i in 0 until points.size - 1) {
-                            val p1 = points[i]
-                            val p2 = points[i + 1]
-                            canvas.drawLine(p1.x * scale, p1.y * scale, p2.x * scale, p2.y * scale, paint)
-                        }
-                    }
-                    onSave(bitmap)
+//                    for (points in strokes) {
+//                        if (points.isNotEmpty()) {
+//                            val path = createAndroidSmoothPath(points, scale)
+//                            canvas.drawPath(path, paint)
+//                        }
+//                    }
+//                    onSave(bitmap)
+
+                    onSave(renderSignature(strokes))
                 }
             ) {
                 Text("Save Signature")
@@ -969,13 +985,9 @@ fun PdfPageView(
                 for (ann in annotations) {
                     if (ann is Annotation.PathAnnotation) {
                         val pts = ann.points
-                        if (pts.size > 1) {
-                            val path = Path().apply {
-                                moveTo(pts[0].x * size.width, pts[0].y * size.height)
-                                for (i in 1 until pts.size) {
-                                    lineTo(pts[i].x * size.width, pts[i].y * size.height)
-                                }
-                            }
+                        if (pts.isNotEmpty()) {
+                            //val path = createComposeSmoothPath(pts, size.width, size.height)
+                            val path = smoothPath(currentPathPoints)
                             drawPath(
                                 path = path,
                                 color = ann.color,
@@ -989,13 +1001,9 @@ fun PdfPageView(
                     }
                 }
 
-                if (currentPathPoints.size > 1) {
-                    val activePath = Path().apply {
-                        moveTo(currentPathPoints[0].x * size.width, currentPathPoints[0].y * size.height)
-                        for (i in 1 until currentPathPoints.size) {
-                            lineTo(currentPathPoints[i].x * size.width, currentPathPoints[i].y * size.height)
-                        }
-                    }
+                if (currentPathPoints.isNotEmpty()) {
+                    //val activePath = createComposeSmoothPath(currentPathPoints, size.width, size.height)
+                    val activePath = smoothPath(currentPathPoints)
                     drawPath(
                         path = activePath,
                         color = if (uiState.activeTool == ToolType.HIGHLIGHTER) {
@@ -1215,7 +1223,8 @@ fun PdfPageView(
                                 bitmap = stampBitmap.asImageBitmap(),
                                 contentDescription = "Signature or Image",
                                 modifier = Modifier.fillMaxSize(),
-                                contentScale = ContentScale.FillBounds
+                                contentScale = ContentScale.FillBounds,
+                                filterQuality = FilterQuality.High
                             )
                         }
 
@@ -1292,4 +1301,195 @@ private fun getFileName(context: android.content.Context, uri: Uri): String? {
         }
     }
     return name
+}
+
+private fun filterAndAddPoint1(
+    rawPoint: Offset,
+    currentList: MutableList<Offset>,
+    minDistSq: Float = 0.5f
+) {
+    if (currentList.isEmpty()) {
+        currentList.add(rawPoint)
+        return
+    }
+
+    val last = currentList.last()
+    val dx = rawPoint.x - last.x
+    val dy = rawPoint.y - last.y
+
+    if (dx * dx + dy * dy < minDistSq) return
+
+    currentList.add(rawPoint)
+}
+
+private fun createComposeSmoothPath(
+    points: List<Offset>,
+    scaleX: Float = 1f,
+    scaleY: Float = 1f
+): Path {
+    val path = Path()
+    if (points.isEmpty()) return path
+
+    path.moveTo(points[0].x * scaleX, points[0].y * scaleY)
+    if (points.size == 1) return path
+    if (points.size == 2) {
+        path.lineTo(points[1].x * scaleX, points[1].y * scaleY)
+        return path
+    }
+
+    val p0 = Offset(2 * points[0].x - points[1].x, 2 * points[0].y - points[1].y)
+    val pn = Offset(2 * points.last().x - points[points.size - 2].x, 2 * points.last().y - points[points.size - 2].y)
+    val pts = ArrayList<Offset>(points.size + 2).apply {
+        add(p0)
+        addAll(points)
+        add(pn)
+    }
+
+    val eps = 1e-4f
+    for (i in 1 until pts.size - 2) {
+        val pPrev = pts[i - 1]
+        val pCurr = pts[i]
+        val pNext = pts[i + 1]
+        val pNext2 = pts[i + 2]
+
+        val d1 = sqrt(hypot(pCurr.x - pPrev.x, pCurr.y - pPrev.y)).coerceAtLeast(eps)
+        val d2 = sqrt(hypot(pNext.x - pCurr.x, pNext.y - pCurr.y)).coerceAtLeast(eps)
+        val d3 = sqrt(hypot(pNext2.x - pNext.x, pNext2.y - pNext.y)).coerceAtLeast(eps)
+
+        val t0 = 0f
+        val t1 = t0 + d1
+        val t2 = t1 + d2
+        val t3 = t2 + d3
+
+        val dt01 = (t1 - t0).coerceAtLeast(eps)
+        val dt12 = (t2 - t1).coerceAtLeast(eps)
+        val dt23 = (t3 - t2).coerceAtLeast(eps)
+        val dt02 = (t2 - t0).coerceAtLeast(eps)
+        val dt13 = (t3 - t1).coerceAtLeast(eps)
+
+        val c1x = (2f * pCurr.x + pNext.x) / 3f + (dt12 / 3f) * ((pCurr.x - pPrev.x) / dt01 - (pNext.x - pPrev.x) / dt02)
+        val c1y = (2f * pCurr.y + pNext.y) / 3f + (dt12 / 3f) * ((pCurr.y - pPrev.y) / dt01 - (pNext.y - pPrev.y) / dt02)
+
+        val c2x = (2f * pNext.x + pCurr.x) / 3f - (dt12 / 3f) * ((pNext2.x - pNext.x) / dt23 - (pNext2.x - pCurr.x) / dt13)
+        val c2y = (2f * pNext.y + pCurr.y) / 3f - (dt12 / 3f) * ((pNext2.y - pNext.y) / dt23 - (pNext2.y - pCurr.y) / dt13)
+
+        path.cubicTo(
+            c1x * scaleX, c1y * scaleY,
+            c2x * scaleX, c2y * scaleY,
+            pNext.x * scaleX, pNext.y * scaleY
+        )
+    }
+
+    return path
+}
+
+private fun createAndroidSmoothPath(
+    points: List<Offset>,
+    scale: Float
+): android.graphics.Path {
+    val path = android.graphics.Path()
+    if (points.isEmpty()) return path
+
+    path.moveTo(points[0].x * scale, points[0].y * scale)
+    if (points.size == 1) return path
+    if (points.size == 2) {
+        path.lineTo(points[1].x * scale, points[1].y * scale)
+        return path
+    }
+
+    val p0 = Offset(2 * points[0].x - points[1].x, 2 * points[0].y - points[1].y)
+    val pn = Offset(2 * points.last().x - points[points.size - 2].x, 2 * points.last().y - points[points.size - 2].y)
+    val pts = ArrayList<Offset>(points.size + 2).apply {
+        add(p0)
+        addAll(points)
+        add(pn)
+    }
+
+    val eps = 1e-4f
+    for (i in 1 until pts.size - 2) {
+        val pPrev = pts[i - 1]
+        val pCurr = pts[i]
+        val pNext = pts[i + 1]
+        val pNext2 = pts[i + 2]
+
+        val d1 = sqrt(hypot(pCurr.x - pPrev.x, pCurr.y - pPrev.y)).coerceAtLeast(eps)
+        val d2 = sqrt(hypot(pNext.x - pCurr.x, pNext.y - pCurr.y)).coerceAtLeast(eps)
+        val d3 = sqrt(hypot(pNext2.x - pNext.x, pNext2.y - pNext.y)).coerceAtLeast(eps)
+
+        val t0 = 0f
+        val t1 = t0 + d1
+        val t2 = t1 + d2
+        val t3 = t2 + d3
+
+        val dt01 = (t1 - t0).coerceAtLeast(eps)
+        val dt12 = (t2 - t1).coerceAtLeast(eps)
+        val dt23 = (t3 - t2).coerceAtLeast(eps)
+        val dt02 = (t2 - t0).coerceAtLeast(eps)
+        val dt13 = (t3 - t1).coerceAtLeast(eps)
+
+        val c1x = (2f * pCurr.x + pNext.x) / 3f + (dt12 / 3f) * ((pCurr.x - pPrev.x) / dt01 - (pNext.x - pPrev.x) / dt02)
+        val c1y = (2f * pCurr.y + pNext.y) / 3f + (dt12 / 3f) * ((pCurr.y - pPrev.y) / dt01 - (pNext.y - pPrev.y) / dt02)
+
+        val c2x = (2f * pNext.x + pCurr.x) / 3f - (dt12 / 3f) * ((pNext2.x - pNext.x) / dt23 - (pNext2.x - pCurr.x) / dt13)
+        val c2y = (2f * pNext.y + pCurr.y) / 3f - (dt12 / 3f) * ((pNext2.y - pNext.y) / dt23 - (pNext2.y - pCurr.y) / dt13)
+
+        path.cubicTo(
+            c1x * scale, c1y * scale,
+            c2x * scale, c2y * scale,
+            pNext.x * scale, pNext.y * scale
+        )
+    }
+
+    return path
+}
+
+
+fun renderSignature(strokes: List<List<Offset>>, strokeWidth: Float = 8f, scale: Float = 4f): Bitmap {
+    val pad = strokeWidth * 2
+    val all = strokes.flatten()
+    val minX = all.minOf { it.x } - pad; val minY = all.minOf { it.y } - pad
+    val maxX = all.maxOf { it.x } + pad; val maxY = all.maxOf { it.y } + pad
+    val w = ((maxX - minX) * scale).toInt().coerceAtLeast(1)
+    val h = ((maxY - minY) * scale).toInt().coerceAtLeast(1)
+
+    val image = ImageBitmap(w, h)
+    val canvas = androidx.compose.ui.graphics.Canvas(image)
+    val paint = Paint().apply {
+        color = Color.Black
+        style = PaintingStyle.Stroke
+        this.strokeWidth = strokeWidth * scale
+        strokeCap = StrokeCap.Round
+        strokeJoin = StrokeJoin.Round
+        isAntiAlias = true
+    }
+    for (s in strokes) {
+        val scaled = s.map { Offset((it.x - minX) * scale, (it.y - minY) * scale) }
+        canvas.drawPath(smoothPath(scaled), paint)
+    }
+    return image.asAndroidBitmap()
+}
+
+private fun filterAndAddPoint(raw: Offset, list: MutableList<Offset>, minDist: Float = 3f) {
+    val last = list.lastOrNull()
+    if (last == null) { list.add(raw); return }
+    if ((raw - last).getDistance() < minDist) return
+    val a = 0.5f // 0..1, lower = smoother but laggier
+    list.add(Offset(last.x + (raw.x - last.x) * a, last.y + (raw.y - last.y) * a))
+}
+
+private fun smoothPath(points: List<Offset>): Path {
+    val path = Path()
+    if (points.isEmpty()) return path
+    path.moveTo(points[0].x, points[0].y)
+    if (points.size < 3) {
+        points.drop(1).forEach { path.lineTo(it.x, it.y) }
+        return path
+    }
+    for (i in 1 until points.size - 1) {
+        val p = points[i]
+        val n = points[i + 1]
+        path.quadraticTo(p.x, p.y, (p.x + n.x) / 2f, (p.y + n.y) / 2f)
+    }
+    points.last().let { path.lineTo(it.x, it.y) }
+    return path
 }

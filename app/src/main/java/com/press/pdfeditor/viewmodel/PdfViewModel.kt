@@ -42,7 +42,7 @@ data class PdfUiState(
     val currentPage: Int = 0,
     val activeTool: ToolType = ToolType.VIEW,
     val currentColor: Color = Color.Black,
-    val strokeWidth: Float = 6f,
+    val strokeWidth: Float = 8f,
     val currentFontSize: Float = 16f,
     val savedSignatures: List<String> = emptyList(),
     val annotations: Map<Int, List<Annotation>> = emptyMap(),
@@ -449,17 +449,23 @@ class PdfViewModel : ViewModel() {
                                             }
                                             val points = ann.points
                                             if (points.size > 1) {
-                                                for (j in 0 until points.size - 1) {
-                                                    val p1 = points[j]
-                                                    val p2 = points[j + 1]
-                                                    canvas.drawLine(
-                                                        p1.x * pWidth,
-                                                        p1.y * pHeight,
-                                                        p2.x * pWidth,
-                                                        p2.y * pHeight,
-                                                        paint
-                                                    )
+                                                val path = android.graphics.Path().apply {
+                                                    moveTo(points[0].x * pWidth, points[0].y * pHeight)
+                                                    for (j in 1 until points.size) {
+                                                        val previous = points[j - 1]
+                                                        val current = points[j]
+                                                        val midX = ((previous.x + current.x) / 2f) * pWidth
+                                                        val midY = ((previous.y + current.y) / 2f) * pHeight
+                                                        quadTo(
+                                                            previous.x * pWidth,
+                                                            previous.y * pHeight,
+                                                            midX,
+                                                            midY
+                                                        )
+                                                    }
+                                                    lineTo(points.last().x * pWidth, points.last().y * pHeight)
                                                 }
+                                                canvas.drawPath(path, paint)
                                             } else if (points.size == 1) {
                                                 val p = points[0]
                                                 canvas.drawPoint(p.x * pWidth, p.y * pHeight, paint)

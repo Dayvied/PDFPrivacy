@@ -1099,60 +1099,27 @@ fun PdfPageView(
             val annotations = uiState.annotations[pageIndex] ?: emptyList()
             for (ann in annotations) {
                 if (ann is Annotation.TextAnnotation) {
-                    var boxX by remember(ann.id) { mutableStateOf(ann.x * layoutWidth) }
-                    var boxY by remember(ann.id) { mutableStateOf(ann.y * layoutHeight) }
-                    var boxWidth by remember(ann.id) { mutableStateOf(ann.width * layoutWidth) }
-                    var boxHeight by remember(ann.id) { mutableStateOf(ann.height * layoutHeight) }
-
-                    LaunchedEffect(ann.x, ann.y, ann.width, ann.height, layoutWidth, layoutHeight) {
-                        boxX = ann.x * layoutWidth
-                        boxY = ann.y * layoutHeight
-                        boxWidth = ann.width * layoutWidth
-                        boxHeight = ann.height * layoutHeight
-                    }
-
                     val isSelected = ann.id == selectedAnnotationId
                     val isEmpty = ann.text.isEmpty()
                     val fontSp = with(density) { (ann.fontSize * layoutWidth / 595f).toSp() }
 
-                    Box(
-                        modifier = Modifier
-                            .offset { IntOffset(boxX.toInt(), boxY.toInt()) }
-                            .size(
-                                width = with(density) { boxWidth.toDp() },
-                                height = with(density) { boxHeight.toDp() }
-                            )
-                            .then(
-                                if (isEmpty || isSelected) {
-                                    Modifier
-                                        .background(Color(0xFFFFF9C4).copy(alpha = 0.5f), RoundedCornerShape(4.dp))
-                                        .border(1.dp, Color.Blue, RoundedCornerShape(4.dp))
-                                } else Modifier
-                            )
-                            .pointerInput(ann.id) {
-                                detectDragGestures(
-                                    onDrag = { change, dragAmount ->
-                                        boxX += dragAmount.x
-                                        boxY += dragAmount.y
-                                        change.consume()
-                                    },
-                                    onDragEnd = {
-                                        viewModel.updateAnnotationPosition(
-                                            pageIndex,
-                                            ann.id,
-                                            boxX / layoutWidth,
-                                            boxY / layoutHeight
-                                        )
-                                    }
-                                )
-                            }
-                            .clickable {
-                                onSelectAnnotation(ann.id)
-                                if (isEmpty || isSelected) {
-                                    onEditTextRequested(ann)
-                                }
-                            },
-                        contentAlignment = Alignment.TopStart
+                    ResizableAnnotationBox(
+                        annotationId = ann.id,
+                        x = ann.x,
+                        y = ann.y,
+                        width = ann.width,
+                        height = ann.height,
+                        layoutWidth = layoutWidth,
+                        layoutHeight = layoutHeight,
+                        isSelected = isEmpty || isSelected,
+                        selectionBackground = Color(0xFFFFF9C4).copy(alpha = 0.5f),
+                        minWidth = 30f,
+                        minHeight = 20f,
+                        onSelect = { onSelectAnnotation(ann.id) },
+                        onClick = { if (isEmpty || isSelected) onEditTextRequested(ann) },
+                        onPositionChangeEnd = { x, y -> viewModel.updateAnnotationPosition(pageIndex, ann.id, x, y) },
+                        onSizeChangeEnd = { w, h -> viewModel.updateAnnotationSize(pageIndex, ann.id, w, h) },
+                        onDelete = { viewModel.removeAnnotation(pageIndex, ann.id) }
                     ) {
                         Text(
                             text = if (isEmpty) "Type here..." else ann.text,
@@ -1160,7 +1127,6 @@ fun PdfPageView(
                             fontSize = fontSp,
                             maxLines = 5
                         )
-
                         if (isEmpty || isSelected) {
                             Canvas(
                                 modifier = Modifier
@@ -1183,106 +1149,44 @@ fun PdfPageView(
                                     pathEffect = dashEffect
                                 )
                             }
-
-                            IconButton(
-                                onClick = { viewModel.removeAnnotation(pageIndex, ann.id) },
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .size(24.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Close,
-                                    contentDescription = "Delete Text Box",
-                                    tint = Color.DarkGray,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                            }
-
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.BottomEnd)
-                                    .size(16.dp)
-                                    .background(Color.Blue, RoundedCornerShape(2.dp))
-                                    .pointerInput(ann.id + "_resize") {
-                                        detectDragGestures(
-                                            onDrag = { change, dragAmount ->
-                                                boxWidth = (boxWidth + dragAmount.x).coerceAtLeast(30f)
-                                                boxHeight = (boxHeight + dragAmount.y).coerceAtLeast(20f)
-                                                change.consume()
-                                            },
-                                            onDragEnd = {
-                                                viewModel.updateAnnotationSize(
-                                                    pageIndex,
-                                                    ann.id,
-                                                    boxWidth / layoutWidth,
-                                                    boxHeight / layoutHeight
-                                                )
-                                            }
-                                        )
-                                    }
-                            )
                         }
                     }
                 } else if (ann is Annotation.ImageAnnotation) {
                     val isSelected = ann.id == selectedAnnotationId
-                    var boxX by remember(ann.id) { mutableStateOf(ann.x * layoutWidth) }
-                    var boxY by remember(ann.id) { mutableStateOf(ann.y * layoutHeight) }
-                    var boxWidth by remember(ann.id) { mutableStateOf(ann.width * layoutWidth) }
-                    var boxHeight by remember(ann.id) { mutableStateOf(ann.height * layoutHeight) }
-
-                    LaunchedEffect(ann.x, ann.y, ann.width, ann.height, layoutWidth, layoutHeight) {
-                        boxX = ann.x * layoutWidth
-                        boxY = ann.y * layoutHeight
-                        boxWidth = ann.width * layoutWidth
-                        boxHeight = ann.height * layoutHeight
+                    val stampBitmap = remember(ann.uriString) {
+                        try {
+                            val uri = Uri.parse(ann.uriString)
+                            val inputStream = context.contentResolver.openInputStream(uri)
+                            val bmp = android.graphics.BitmapFactory.decodeStream(inputStream)
+                            inputStream?.close()
+                            bmp
+                        } catch (_: Exception) {
+                            null
+                        }
                     }
 
-                    Box(
-                        modifier = Modifier
-                            .offset { IntOffset(boxX.toInt(), boxY.toInt()) }
-                            .size(
-                                width = with(density) { boxWidth.toDp() },
-                                height = with(density) { boxHeight.toDp() }
-                            )
-                            .then(
-                                if (isSelected) {
-                                    Modifier
-                                        .background(Color.Blue.copy(alpha = 0.1f), RoundedCornerShape(4.dp))
-                                        .border(1.dp, Color.Blue, RoundedCornerShape(4.dp))
-                                } else Modifier
-                            )
-                            .pointerInput(ann.id) {
-                                detectDragGestures(
-                                    onDrag = { change, dragAmount ->
-                                        boxX += dragAmount.x
-                                        boxY += dragAmount.y
-                                        change.consume()
-                                    },
-                                    onDragEnd = {
-                                        viewModel.updateAnnotationPosition(
-                                            pageIndex,
-                                            ann.id,
-                                            boxX / layoutWidth,
-                                            boxY / layoutHeight
-                                        )
-                                    }
-                                )
-                            }
-                            .clickable { onSelectAnnotation(ann.id) },
-                        contentAlignment = Alignment.TopStart
-                    ) {
-                        val stampBitmap = remember(ann.uriString) {
-                            try {
-                                val uri = Uri.parse(ann.uriString)
-                                val inputStream = context.contentResolver.openInputStream(uri)
-                                val bmp = android.graphics.BitmapFactory.decodeStream(inputStream)
-                                inputStream?.close()
-                                bmp
-                            } catch (_: Exception) {
-                                null
-                            }
-                        }
+                    val bitmapRatio = if (stampBitmap != null && stampBitmap.height > 0) {
+                        (stampBitmap.width.toFloat() / stampBitmap.height.toFloat()) * (layoutHeight / layoutWidth)
+                    } else 1f
 
+                    ResizableAnnotationBox(
+                        annotationId = ann.id,
+                        x = ann.x,
+                        y = ann.y,
+                        width = ann.width,
+                        height = ann.height,
+                        layoutWidth = layoutWidth,
+                        layoutHeight = layoutHeight,
+                        isSelected = isSelected,
+                        lockAspectRatio = true,
+                        aspectRatio = bitmapRatio,
+                        minWidth = 30f,
+                        minHeight = 20f,
+                        onSelect = { onSelectAnnotation(ann.id) },
+                        onPositionChangeEnd = { x, y -> viewModel.updateAnnotationPosition(pageIndex, ann.id, x, y) },
+                        onSizeChangeEnd = { w, h -> viewModel.updateAnnotationSize(pageIndex, ann.id, w, h) },
+                        onDelete = { viewModel.removeAnnotation(pageIndex, ann.id) }
+                    ) {
                         if (stampBitmap != null) {
                             androidx.compose.foundation.Image(
                                 bitmap = stampBitmap.asImageBitmap(),
@@ -1290,52 +1194,6 @@ fun PdfPageView(
                                 modifier = Modifier.fillMaxSize(),
                                 contentScale = ContentScale.Fit,
                                 filterQuality = FilterQuality.High
-                            )
-                        }
-
-                        if (isSelected) {
-                            IconButton(
-                                onClick = { viewModel.removeAnnotation(pageIndex, ann.id) },
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .size(24.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Close,
-                                    contentDescription = "Delete Signature",
-                                    tint = Color.DarkGray,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                            }
-
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.BottomEnd)
-                                    .size(16.dp)
-                                    .background(Color.Blue, RoundedCornerShape(2.dp))
-                                    .pointerInput(ann.id + "_resize") {
-                                        detectDragGestures(
-                                            onDrag = { change, dragAmount ->
-                                                val bitmapRatio = if (stampBitmap != null && stampBitmap.height > 0) {
-                                                    (stampBitmap.width.toFloat() / stampBitmap.height.toFloat()) * (layoutHeight / layoutWidth)
-                                                } else {
-                                                    boxWidth / boxHeight.coerceAtLeast(1f)
-                                                }
-                                                val newWidth = (boxWidth + dragAmount.x).coerceAtLeast(30f)
-                                                boxWidth = newWidth
-                                                boxHeight = newWidth / bitmapRatio
-                                                change.consume()
-                                            },
-                                            onDragEnd = {
-                                                viewModel.updateAnnotationSize(
-                                                    pageIndex,
-                                                    ann.id,
-                                                    boxWidth / layoutWidth,
-                                                    boxHeight / layoutHeight
-                                                )
-                                            }
-                                        )
-                                    }
                             )
                         }
                     }
@@ -1563,4 +1421,115 @@ private fun smoothPath(points: List<Offset>): Path {
     }
     points.last().let { path.lineTo(it.x, it.y) }
     return path
+}
+
+@Composable
+fun ResizableAnnotationBox(
+    annotationId: String,
+    x: Float,
+    y: Float,
+    width: Float,
+    height: Float,
+    layoutWidth: Float,
+    layoutHeight: Float,
+    isSelected: Boolean,
+    lockAspectRatio: Boolean = false,
+    aspectRatio: Float = 1f,
+    minWidth: Float = 30f,
+    minHeight: Float = 20f,
+    selectionBackground: Color = Color.Blue.copy(alpha = 0.1f),
+    onSelect: () -> Unit,
+    onPositionChangeEnd: (x: Float, y: Float) -> Unit,
+    onSizeChangeEnd: (width: Float, height: Float) -> Unit,
+    onDelete: () -> Unit,
+    onClick: (() -> Unit)? = null,
+    content: @Composable () -> Unit
+) {
+    var boxX by remember(annotationId) { mutableStateOf(x * layoutWidth) }
+    var boxY by remember(annotationId) { mutableStateOf(y * layoutHeight) }
+    var boxWidth by remember(annotationId) { mutableStateOf(width * layoutWidth) }
+    var boxHeight by remember(annotationId) { mutableStateOf(height * layoutHeight) }
+
+    LaunchedEffect(x, y, width, height, layoutWidth, layoutHeight) {
+        boxX = x * layoutWidth
+        boxY = y * layoutHeight
+        boxWidth = width * layoutWidth
+        boxHeight = height * layoutHeight
+    }
+
+    Box(
+        modifier = Modifier
+            .offset { IntOffset(boxX.toInt(), boxY.toInt()) }
+            .size(
+                width = with(LocalDensity.current) { boxWidth.toDp() },
+                height = with(LocalDensity.current) { boxHeight.toDp() }
+            )
+            .then(
+                if (isSelected) {
+                    Modifier
+                        .background(selectionBackground, RoundedCornerShape(4.dp))
+                        .border(1.dp, Color.Blue, RoundedCornerShape(4.dp))
+                } else Modifier
+            )
+            .pointerInput(annotationId) {
+                detectDragGestures(
+                    onDrag = { change, dragAmount ->
+                        boxX += dragAmount.x
+                        boxY += dragAmount.y
+                        change.consume()
+                    },
+                    onDragEnd = {
+                        onPositionChangeEnd(boxX / layoutWidth, boxY / layoutHeight)
+                    }
+                )
+            }
+            .clickable {
+                onSelect()
+                onClick?.invoke()
+            },
+        contentAlignment = Alignment.TopStart
+    ) {
+        content()
+
+        if (isSelected) {
+            IconButton(
+                onClick = onDelete,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .size(24.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = "Delete Annotation",
+                    tint = Color.DarkGray,
+                    modifier = Modifier.size(14.dp)
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .size(16.dp)
+                    .background(Color.Blue, RoundedCornerShape(2.dp))
+                    .pointerInput(annotationId + "_resize") {
+                        detectDragGestures(
+                            onDrag = { change, dragAmount ->
+                                if (lockAspectRatio) {
+                                    val newWidth = (boxWidth + dragAmount.x).coerceAtLeast(minWidth)
+                                    boxWidth = newWidth
+                                    boxHeight = newWidth / aspectRatio.coerceAtLeast(0.01f)
+                                } else {
+                                    boxWidth = (boxWidth + dragAmount.x).coerceAtLeast(minWidth)
+                                    boxHeight = (boxHeight + dragAmount.y).coerceAtLeast(minHeight)
+                                }
+                                change.consume()
+                            },
+                            onDragEnd = {
+                                onSizeChangeEnd(boxWidth / layoutWidth, boxHeight / layoutHeight)
+                            }
+                        )
+                    }
+            )
+        }
+    }
 }

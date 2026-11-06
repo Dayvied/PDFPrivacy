@@ -2,9 +2,14 @@ package com.press.pdfeditor.viewmodel
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Paint
+import android.graphics.RectF
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import android.text.StaticLayout
+import android.text.TextPaint
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.lifecycle.ViewModel
@@ -21,6 +26,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
+
+data class PdfPageSize(
+    val width: Int,
+    val height: Int
+)
 
 data class PdfUiState(
     val isLoading: Boolean = false,
@@ -33,6 +46,7 @@ data class PdfUiState(
     val currentFontSize: Float = 16f,
     val savedSignatures: List<String> = emptyList(),
     val annotations: Map<Int, List<Annotation>> = emptyMap(),
+    val pageSizes: List<PdfPageSize> = emptyList(),
     val errorMessage: String? = null
 )
 
@@ -43,7 +57,7 @@ class PdfViewModel : ViewModel() {
     private var parcelFileDescriptor: ParcelFileDescriptor? = null
     private var pdfRenderer: PdfRenderer? = null
     private var currentFile: File? = null
-    private var currentUri: Uri? = null
+    private val rendererLock = Any()
 
     fun loadSamplePdf(context: Context) {
         viewModelScope.launch {
@@ -53,7 +67,6 @@ class PdfViewModel : ViewModel() {
                     SamplePdfGenerator.createSamplePdf(context)
                 }
                 currentFile = file
-                currentUri = null
                 openRenderer(ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY), file.name)
             } catch (e: Exception) {
                 _uiState.update { it.copy(isLoading = false, errorMessage = "Failed to load sample PDF: ${e.localizedMessage}") }
@@ -65,39 +78,58 @@ class PdfViewModel : ViewModel() {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null) }
             try {
-                val pfd = withContext(Dispatchers.IO) {
-                    context.contentResolver.openFileDescriptor(uri, "r")
+                val file = withContext(Dispatchers.IO) {
+                    val dest = File(context.cacheDir, "opened_${System.currentTimeMillis()}.pdf")
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        FileOutputStream(dest).use { output -> input.copyTo(output) }
+                    } ?: throw IllegalStateException("Could not open PDF")
+                    dest
                 }
-                if (pfd != null) {
-                    currentUri = uri
-                    currentFile = null
-                    openRenderer(pfd, fileName)
-                } else {
-                    _uiState.update { it.copy(isLoading = false, errorMessage = "Could not open file descriptor") }
-                }
+                currentFile = file
+                openRenderer(ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY), fileName)
             } catch (e: Exception) {
                 _uiState.update { it.copy(isLoading = false, errorMessage = "Failed to open PDF: ${e.localizedMessage}") }
             }
         }
     }
 
+    fun persistImage(context: Context, uri: Uri): String {
+        val dir = File(context.filesDir, "images")
+        if (!dir.exists()) dir.mkdirs()
+        val dest = File(dir, "img_${System.currentTimeMillis()}.png")
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            FileOutputStream(dest).use { output -> input.copyTo(output) }
+            return Uri.fromFile(dest).toString()
+        }
+        return uri.toString()
+    }
+
     private fun openRenderer(pfd: ParcelFileDescriptor, name: String) {
         try {
-            parcelFileDescriptor?.close()
-            pdfRenderer?.close()
+            synchronized(rendererLock) {
+                parcelFileDescriptor?.close()
+                pdfRenderer?.close()
 
-            parcelFileDescriptor = pfd
-            val renderer = PdfRenderer(pfd)
-            pdfRenderer = renderer
+                parcelFileDescriptor = pfd
+                val renderer = PdfRenderer(pfd)
+                pdfRenderer = renderer
 
-            _uiState.update {
-                it.copy(
-                    isLoading = false,
-                    fileName = name,
-                    pageCount = renderer.pageCount,
-                    currentPage = 0,
-                    annotations = emptyMap<Int, List<Annotation>>()
-                )
+                val sizes = (0 until renderer.pageCount).map { index ->
+                    renderer.openPage(index).use { page ->
+                        PdfPageSize(page.width, page.height)
+                    }
+                }
+
+                _uiState.update {
+                    it.copy(
+                        isLoading = false,
+                        fileName = name,
+                        pageCount = renderer.pageCount,
+                        currentPage = 0,
+                        pageSizes = sizes,
+                        annotations = emptyMap()
+                    )
+                }
             }
         } catch (e: Exception) {
             _uiState.update {
@@ -109,20 +141,23 @@ class PdfViewModel : ViewModel() {
         }
     }
 
-    fun renderPageToBitmap(pageIndex: Int, width: Int, height: Int): Bitmap? {
-        val renderer = pdfRenderer ?: return null
-        if (pageIndex < 0 || pageIndex >= renderer.pageCount) return null
-        try {
-            renderer.openPage(pageIndex).use { page ->
-                val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-                // Fill white background
-                val canvas = android.graphics.Canvas(bitmap)
-                canvas.drawColor(android.graphics.Color.WHITE)
-                page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                return bitmap
+    fun renderPageToBitmap(pageIndex: Int, targetWidth: Int): Bitmap? {
+        synchronized(rendererLock) {
+            val renderer = pdfRenderer ?: return null
+            if (pageIndex < 0 || pageIndex >= renderer.pageCount) return null
+            return try {
+                renderer.openPage(pageIndex).use { page ->
+                    val width = targetWidth.coerceAtLeast(1)
+                    val height = max(1, (page.height.toFloat() / page.width.toFloat() * width).toInt())
+                    val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                    val canvas = android.graphics.Canvas(bitmap)
+                    canvas.drawColor(android.graphics.Color.WHITE)
+                    page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                    bitmap
+                }
+            } catch (_: Exception) {
+                null
             }
-        } catch (e: Exception) {
-            return null
         }
     }
 
@@ -188,9 +223,19 @@ class PdfViewModel : ViewModel() {
                 if (uri.scheme == "file") {
                     File(uri.path ?: "").delete()
                 }
-            } catch (_: Exception) {}
+            } catch (_: Exception) {
+            }
             loadSavedSignatures(context)
         }
+    }
+
+    fun defaultSignatureSize(pageIndex: Int): Pair<Float, Float> {
+        val page = _uiState.value.pageSizes.getOrNull(pageIndex)
+        val pageW = (page?.width ?: 595).toFloat()
+        val pageH = (page?.height ?: 842).toFloat()
+        val width = 0.30f
+        val height = (width * 0.45f * pageW / pageH).coerceIn(0.06f, 0.22f)
+        return width to height
     }
 
     fun setCurrentPage(page: Int) {
@@ -203,9 +248,10 @@ class PdfViewModel : ViewModel() {
     fun addAnnotation(pageIndex: Int, annotation: Annotation) {
         _uiState.update { state ->
             val currentList = state.annotations[pageIndex] ?: emptyList()
-            val updatedList = currentList + annotation
-            val updatedMap = state.annotations + (pageIndex to updatedList)
-            state.copy(annotations = updatedMap)
+            state.copy(
+                currentPage = pageIndex,
+                annotations = state.annotations + (pageIndex to (currentList + annotation))
+            )
         }
     }
 
@@ -222,13 +268,61 @@ class PdfViewModel : ViewModel() {
         }
     }
 
+    fun eraseAt(pageIndex: Int, x: Float, y: Float) {
+        val annotations = _uiState.value.annotations[pageIndex] ?: return
+        val hit = annotations.asReversed().firstOrNull { annotationContains(it, x, y) } ?: return
+        removeAnnotation(pageIndex, hit.id)
+    }
+
+    private fun annotationContains(ann: Annotation, x: Float, y: Float): Boolean {
+        return when (ann) {
+            is Annotation.TextAnnotation -> {
+                x in ann.x..(ann.x + ann.width) && y in ann.y..(ann.y + ann.height)
+            }
+            is Annotation.ImageAnnotation -> {
+                x in ann.x..(ann.x + ann.width) && y in ann.y..(ann.y + ann.height)
+            }
+            is Annotation.PathAnnotation -> {
+                val threshold = max(ann.strokeWidth, 0.018f)
+                if (ann.points.size == 1) {
+                    hypot(ann.points[0].x - x, ann.points[0].y - y) <= threshold
+                } else {
+                    ann.points.zipWithNext().any { (a, b) ->
+                        distanceToSegment(x, y, a.x, a.y, b.x, b.y) <= threshold
+                    }
+                }
+            }
+        }
+    }
+
+    private fun distanceToSegment(
+        px: Float,
+        py: Float,
+        x1: Float,
+        y1: Float,
+        x2: Float,
+        y2: Float
+    ): Float {
+        val dx = x2 - x1
+        val dy = y2 - y1
+        val lengthSq = dx * dx + dy * dy
+        if (lengthSq == 0f) return hypot(px - x1, py - y1)
+        val t = ((px - x1) * dx + (py - y1) * dy) / lengthSq
+        val clamped = t.coerceIn(0f, 1f)
+        return hypot(px - (x1 + clamped * dx), py - (y1 + clamped * dy))
+    }
+
     fun updateAnnotationPosition(pageIndex: Int, annotationId: String, newX: Float, newY: Float) {
         _uiState.update { state ->
             val currentList = state.annotations[pageIndex] ?: return@update state
             val updatedList = currentList.map { ann ->
                 when (ann) {
-                    is Annotation.TextAnnotation -> if (ann.id == annotationId) ann.copy(x = newX, y = newY) else ann
-                    is Annotation.ImageAnnotation -> if (ann.id == annotationId) ann.copy(x = newX, y = newY) else ann
+                    is Annotation.TextAnnotation -> if (ann.id == annotationId) {
+                        ann.copy(x = newX.coerceIn(0f, 1f - ann.width), y = newY.coerceIn(0f, 1f - ann.height))
+                    } else ann
+                    is Annotation.ImageAnnotation -> if (ann.id == annotationId) {
+                        ann.copy(x = newX.coerceIn(0f, 1f - ann.width), y = newY.coerceIn(0f, 1f - ann.height))
+                    } else ann
                     else -> ann
                 }
             }
@@ -255,8 +349,18 @@ class PdfViewModel : ViewModel() {
             val currentList = state.annotations[pageIndex] ?: return@update state
             val updatedList = currentList.map { ann ->
                 when (ann) {
-                    is Annotation.TextAnnotation -> if (ann.id == annotationId) ann.copy(width = maxOf(60f, newWidth), height = maxOf(30f, newHeight)) else ann
-                    is Annotation.ImageAnnotation -> if (ann.id == annotationId) ann.copy(width = maxOf(40f, newWidth), height = maxOf(40f, newHeight)) else ann
+                    is Annotation.TextAnnotation -> if (ann.id == annotationId) {
+                        ann.copy(
+                            width = newWidth.coerceIn(0.08f, 1f - ann.x),
+                            height = newHeight.coerceIn(0.04f, 1f - ann.y)
+                        )
+                    } else ann
+                    is Annotation.ImageAnnotation -> if (ann.id == annotationId) {
+                        ann.copy(
+                            width = newWidth.coerceIn(0.06f, 1f - ann.x),
+                            height = newHeight.coerceIn(0.04f, 1f - ann.y)
+                        )
+                    } else ann
                     else -> ann
                 }
             }
@@ -289,137 +393,136 @@ class PdfViewModel : ViewModel() {
 
     fun saveAnnotatedPdf(context: Context, destinationUri: Uri, onComplete: (Boolean, String?) -> Unit) {
         viewModelScope.launch {
-            val renderer = pdfRenderer
-            if (renderer == null) {
-                onComplete(false, "No PDF loaded")
-                return@launch
-            }
-
             try {
                 val success = withContext(Dispatchers.IO) {
-                    val pdfDoc = android.graphics.pdf.PdfDocument()
-                    val annotationsMap = _uiState.value.annotations
+                    synchronized(rendererLock) {
+                        val renderer = pdfRenderer ?: return@withContext false
+                        val pdfDoc = android.graphics.pdf.PdfDocument()
+                        val annotationsMap = _uiState.value.annotations
+                        val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
 
-                    for (i in 0 until renderer.pageCount) {
-                        renderer.openPage(i).use { page ->
-                            val pWidth = page.width
-                            val pHeight = page.height
-                            val pageInfo = android.graphics.pdf.PdfDocument.PageInfo.Builder(pWidth, pHeight, i + 1).create()
-                            val pdfPage = pdfDoc.startPage(pageInfo)
-                            val canvas = pdfPage.canvas
+                        for (i in 0 until renderer.pageCount) {
+                            renderer.openPage(i).use { page ->
+                                val pWidth = page.width
+                                val pHeight = page.height
+                                val pageInfo = android.graphics.pdf.PdfDocument.PageInfo.Builder(
+                                    pWidth,
+                                    pHeight,
+                                    i + 1
+                                ).create()
+                                val pdfPage = pdfDoc.startPage(pageInfo)
+                                val canvas = pdfPage.canvas
 
-                            // HIGH RES: 2.5x scale (approx 1487 x 2105 sharp pixels!)
-                            val renderScale = 2.5f
-                            val renderWidth = (pWidth * renderScale).toInt()
-                            val renderHeight = (pHeight * renderScale).toInt()
+                                val renderScale = 2.5f
+                                val renderWidth = max(1, (pWidth * renderScale).toInt())
+                                val renderHeight = max(1, (pHeight * renderScale).toInt())
+                                val bitmap = Bitmap.createBitmap(renderWidth, renderHeight, Bitmap.Config.ARGB_8888)
+                                android.graphics.Canvas(bitmap).drawColor(android.graphics.Color.WHITE)
+                                page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                canvas.drawBitmap(
+                                    bitmap,
+                                    null,
+                                    RectF(0f, 0f, pWidth.toFloat(), pHeight.toFloat()),
+                                    bitmapPaint
+                                )
+                                bitmap.recycle()
 
-                            val bitmap = Bitmap.createBitmap(renderWidth, renderHeight, Bitmap.Config.ARGB_8888)
-                            canvas.drawColor(android.graphics.Color.WHITE)
-                            page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-
-                            // Draw high-res bitmap scaled smoothly onto native PDF page bounds
-                            val destRect = android.graphics.RectF(0f, 0f, pWidth.toFloat(), pHeight.toFloat())
-                            canvas.drawBitmap(bitmap, null, destRect, null)
-                            bitmap.recycle()
-
-                            val scaleX = pWidth.toFloat() / 1190f
-                            val scaleY = pHeight.toFloat() / 1684f
-
-                            // Draw annotations on top
-                            val pageAnnotations = annotationsMap[i] ?: emptyList()
-                            for (ann in pageAnnotations) {
-                                when (ann) {
-                                    is Annotation.PathAnnotation -> {
-                                        val paint = android.graphics.Paint().apply {
-                                            color = android.graphics.Color.argb(
-                                                (ann.color.alpha * 255).toInt(),
-                                                (ann.color.red * 255).toInt(),
-                                                (ann.color.green * 255).toInt(),
-                                                (ann.color.blue * 255).toInt()
-                                            )
-                                            strokeWidth = ann.strokeWidth * scaleX
-                                            style = android.graphics.Paint.Style.STROKE
-                                            strokeCap = android.graphics.Paint.Cap.ROUND
-                                            strokeJoin = android.graphics.Paint.Join.ROUND
-                                            isAntiAlias = true
-                                            if (ann.isHighlighter) {
-                                                alpha = 100 // translucent
-                                                strokeWidth *= 2.5f
-                                            }
-                                        }
-                                        val points = ann.points
-                                        if (points.size > 1) {
-                                            for (j in 0 until points.size - 1) {
-                                                val p1 = points[j]
-                                                val p2 = points[j + 1]
-                                                canvas.drawLine(p1.x * scaleX, p1.y * scaleY, p2.x * scaleX, p2.y * scaleY, paint)
-                                            }
-                                        } else if (points.size == 1) {
-                                            val p = points[0]
-                                            canvas.drawPoint(p.x * scaleX, p.y * scaleY, paint)
-                                        }
-                                    }
-                                    is Annotation.TextAnnotation -> {
-                                        if (ann.text.isNotEmpty()) {
-                                            val paint = android.graphics.Paint().apply {
+                                val pageAnnotations = annotationsMap[i] ?: emptyList()
+                                for (ann in pageAnnotations) {
+                                    when (ann) {
+                                        is Annotation.PathAnnotation -> {
+                                            val paint = Paint().apply {
                                                 color = android.graphics.Color.argb(
                                                     (ann.color.alpha * 255).toInt(),
                                                     (ann.color.red * 255).toInt(),
                                                     (ann.color.green * 255).toInt(),
                                                     (ann.color.blue * 255).toInt()
                                                 )
-                                                //textSize = ann.fontSize * scaleX * 1.5f
-                                                textSize = ann.fontSize * (pWidth.toFloat() / 595f)
-
+                                                strokeWidth = max(1f, ann.strokeWidth * pWidth)
+                                                style = Paint.Style.STROKE
+                                                strokeCap = Paint.Cap.ROUND
+                                                strokeJoin = Paint.Join.ROUND
                                                 isAntiAlias = true
-                                                isFakeBoldText = true
+                                                if (ann.isHighlighter) {
+                                                    alpha = min(alpha, 110)
+                                                }
                                             }
-                                            //canvas.drawText(ann.text, ann.x * scaleX, (ann.y + 20f) * scaleY, paint)
-                                            // Account for top padding (approx 12f) and text baseline offset (~textSize * 0.8f)
-                                            //canvas.drawText(ann.text, (ann.x + 6f) * scaleX, (ann.y + 24f) * scaleY, paint)
-                                            val pdfX = ann.x * pWidth
-                                            //val pdfY = (ann.y * pHeight) + (18f * (pWidth.toFloat() / 595f)) // baseline adjustment
-                                            val pdfY = (ann.y * pHeight) + (paint.textSize * 0.8f)
-
-                                            canvas.drawText(ann.text, pdfX, pdfY, paint)
+                                            val points = ann.points
+                                            if (points.size > 1) {
+                                                for (j in 0 until points.size - 1) {
+                                                    val p1 = points[j]
+                                                    val p2 = points[j + 1]
+                                                    canvas.drawLine(
+                                                        p1.x * pWidth,
+                                                        p1.y * pHeight,
+                                                        p2.x * pWidth,
+                                                        p2.y * pHeight,
+                                                        paint
+                                                    )
+                                                }
+                                            } else if (points.size == 1) {
+                                                val p = points[0]
+                                                canvas.drawPoint(p.x * pWidth, p.y * pHeight, paint)
+                                            }
+                                        }
+                                        is Annotation.TextAnnotation -> {
+                                            if (ann.text.isNotEmpty()) {
+                                                val textPaint = TextPaint().apply {
+                                                    color = android.graphics.Color.argb(
+                                                        (ann.color.alpha * 255).toInt(),
+                                                        (ann.color.red * 255).toInt(),
+                                                        (ann.color.green * 255).toInt(),
+                                                        (ann.color.blue * 255).toInt()
+                                                    )
+                                                    textSize = ann.fontSize * (pWidth / 595f)
+                                                    isAntiAlias = true
+                                                }
+                                                val maxWidth = max(1, (ann.width * pWidth).toInt())
+                                                val layout = StaticLayout.Builder
+                                                    .obtain(ann.text, 0, ann.text.length, textPaint, maxWidth)
+                                                    .build()
+                                                canvas.save()
+                                                canvas.translate(ann.x * pWidth, ann.y * pHeight)
+                                                layout.draw(canvas)
+                                                canvas.restore()
+                                            }
+                                        }
+                                        is Annotation.ImageAnnotation -> {
+                                            try {
+                                                val imgUri = Uri.parse(ann.uriString)
+                                                val inputStream = if (imgUri.scheme == "file") {
+                                                    val path = imgUri.path
+                                                    if (path != null) java.io.FileInputStream(File(path)) else null
+                                                } else {
+                                                    context.contentResolver.openInputStream(imgUri)
+                                                }
+                                                val imgBitmap = inputStream?.use { BitmapFactory.decodeStream(it) }
+                                                if (imgBitmap != null) {
+                                                    val destRect = RectF(
+                                                        ann.x * pWidth,
+                                                        ann.y * pHeight,
+                                                        (ann.x + ann.width) * pWidth,
+                                                        (ann.y + ann.height) * pHeight
+                                                    )
+                                                    canvas.drawBitmap(imgBitmap, null, destRect, bitmapPaint)
+                                                    imgBitmap.recycle()
+                                                }
+                                            } catch (_: Exception) {
+                                            }
                                         }
                                     }
-                                    is Annotation.ImageAnnotation -> {
-                                        try {
-                                            val imgUri = Uri.parse(ann.uriString)
-                                            val inputStream = context.contentResolver.openInputStream(imgUri)
-                                            val imgBitmap = android.graphics.BitmapFactory.decodeStream(inputStream)
-                                            inputStream?.close()
-                                            if (imgBitmap != null) {
-                                                val imgX = if (ann.x <= 1.0f) ann.x * pWidth else ann.x
-                                                val imgY = if (ann.y <= 1.0f) ann.y * pHeight else ann.y
-
-                                                val imgWidth = ann.width * (pWidth.toFloat() / 595f)
-                                                val imgHeight = ann.height * (pHeight.toFloat() / 842f)
-
-                                                val destRect = android.graphics.RectF(
-                                                    imgX,
-                                                    imgY,
-                                                    imgX + imgWidth,
-                                                    imgY + imgHeight
-                                                )
-                                                canvas.drawBitmap(imgBitmap, null, destRect, null)
-                                                imgBitmap.recycle()
-                                            }
-                                        } catch (_: Exception) {}
-                                    }
                                 }
+
+                                pdfDoc.finishPage(pdfPage)
                             }
-
-                            pdfDoc.finishPage(pdfPage)
                         }
-                    }
 
-                    context.contentResolver.openOutputStream(destinationUri)?.use { outputStream ->
-                        pdfDoc.writeTo(outputStream)
+                        context.contentResolver.openOutputStream(destinationUri)?.use { outputStream ->
+                            pdfDoc.writeTo(outputStream)
+                        } ?: return@withContext false
+                        pdfDoc.close()
+                        true
                     }
-                    pdfDoc.close()
-                    true
                 }
 
                 if (success) {
@@ -436,8 +539,11 @@ class PdfViewModel : ViewModel() {
     override fun onCleared() {
         super.onCleared()
         try {
-            pdfRenderer?.close()
-            parcelFileDescriptor?.close()
-        } catch (_: Exception) {}
+            synchronized(rendererLock) {
+                pdfRenderer?.close()
+                parcelFileDescriptor?.close()
+            }
+        } catch (_: Exception) {
+        }
     }
 }

@@ -10,37 +10,96 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Gesture
+import androidx.compose.material.icons.filled.Highlight
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.PanTool
+import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.TextFields
+import androidx.compose.material.icons.filled.Undo
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.press.pdfeditor.model.Annotation
 import com.press.pdfeditor.model.ToolType
+import com.press.pdfeditor.viewmodel.PdfPageSize
 import com.press.pdfeditor.viewmodel.PdfUiState
 import com.press.pdfeditor.viewmodel.PdfViewModel
 import kotlinx.coroutines.Dispatchers
@@ -66,7 +125,7 @@ fun PdfViewerScreen(viewModel: PdfViewModel) {
     var pendingSignatureSpot by remember { mutableStateOf<Offset?>(null) }
     var pendingSignaturePage by remember { mutableStateOf(0) }
 
-    var pendingImageRect by remember { mutableStateOf(Rect(0f, 0f, 150f, 150f)) }
+    var pendingImageRect by remember { mutableStateOf(Rect(0f, 0f, 0.25f, 0.18f)) }
     var pendingImagePage by remember { mutableStateOf(0) }
 
     var snackbarMessage by remember { mutableStateOf<String?>(null) }
@@ -75,12 +134,26 @@ fun PdfViewerScreen(viewModel: PdfViewModel) {
         selectedAnnotationId = null
     }
 
-    // Load signatures on startup
+    fun placeSignature(uriString: String) {
+        val page = pendingSignaturePage
+        val (width, height) = viewModel.defaultSignatureSize(page)
+        val spot = pendingSignatureSpot ?: Offset(0.55f, 0.78f)
+        val annotation = Annotation.ImageAnnotation(
+            pageIndex = page,
+            uriString = uriString,
+            x = spot.x.coerceIn(0f, 1f - width),
+            y = spot.y.coerceIn(0f, 1f - height),
+            width = width,
+            height = height
+        )
+        viewModel.addAnnotation(page, annotation)
+        selectedAnnotationId = annotation.id
+    }
+
     LaunchedEffect(Unit) {
         viewModel.loadSavedSignatures(context)
     }
 
-    // File pickers
     val openDocumentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
@@ -108,9 +181,10 @@ fun PdfViewerScreen(viewModel: PdfViewModel) {
         contract = ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
         uri?.let { imgUri ->
+            val persisted = viewModel.persistImage(context, imgUri)
             val annotation = Annotation.ImageAnnotation(
                 pageIndex = pendingImagePage,
-                uriString = imgUri.toString(),
+                uriString = persisted,
                 x = pendingImageRect.left,
                 y = pendingImageRect.top,
                 width = pendingImageRect.width,
@@ -121,7 +195,6 @@ fun PdfViewerScreen(viewModel: PdfViewModel) {
         }
     }
 
-    // Load sample PDF on first start if no file loaded
     LaunchedEffect(Unit) {
         if (uiState.pageCount == 0) {
             viewModel.loadSamplePdf(context)
@@ -202,16 +275,7 @@ fun PdfViewerScreen(viewModel: PdfViewModel) {
                                                 Modifier.border(2.dp, MaterialTheme.colorScheme.primary, CircleShape)
                                             } else Modifier
                                         )
-                                        .pointerInput(Unit) {
-                                            awaitPointerEventScope {
-                                                while (true) {
-                                                    val event = awaitPointerEvent()
-                                                    if (event.changes.any { it.pressed }) {
-                                                        viewModel.setColor(c)
-                                                    }
-                                                }
-                                            }
-                                        }
+                                        .clickable { viewModel.setColor(c) }
                                 )
                             }
                         }
@@ -240,7 +304,7 @@ fun PdfViewerScreen(viewModel: PdfViewModel) {
                                     onValueChange = { newSize ->
                                         viewModel.setFontSize(newSize)
                                         selectedAnnotationId?.let { selId ->
-                                            viewModel.updateTextFontSize(pendingTextPage, selId, newSize)
+                                            viewModel.updateTextFontSize(uiState.currentPage, selId, newSize)
                                         }
                                     },
                                     valueRange = 10f..40f,
@@ -307,7 +371,7 @@ fun PdfViewerScreen(viewModel: PdfViewModel) {
                             unselectAllTextboxes()
                         },
                         icon = { Icon(Icons.Default.Clear, contentDescription = "Eraser") },
-                        label = { Text("Clear") }
+                        label = { Text("Erase") }
                     )
                 }
             }
@@ -320,7 +384,7 @@ fun PdfViewerScreen(viewModel: PdfViewModel) {
                 .background(MaterialTheme.colorScheme.surfaceVariant)
                 .clickable(
                     indication = null,
-                    interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+                    interactionSource = remember { MutableInteractionSource() }
                 ) {
                     unselectAllTextboxes()
                 },
@@ -338,6 +402,12 @@ fun PdfViewerScreen(viewModel: PdfViewModel) {
                 }
             } else {
                 val listState = rememberLazyListState()
+
+                LaunchedEffect(listState) {
+                    snapshotFlow { listState.firstVisibleItemIndex }.collect { index ->
+                        viewModel.setCurrentPage(index)
+                    }
+                }
 
                 LazyColumn(
                     state = listState,
@@ -365,8 +435,8 @@ fun PdfViewerScreen(viewModel: PdfViewModel) {
                                         viewModel.removeAnnotation(selAnn.pageIndex, selAnn.id)
                                         val moved = selAnn.copy(
                                             pageIndex = pIdx,
-                                            x = spot.x,
-                                            y = spot.y
+                                            x = spot.x.coerceIn(0f, 1f - selAnn.width),
+                                            y = spot.y.coerceIn(0f, 1f - selAnn.height)
                                         )
                                         viewModel.addAnnotation(pIdx, moved)
                                         selectedAnnotationId = moved.id
@@ -388,8 +458,8 @@ fun PdfViewerScreen(viewModel: PdfViewModel) {
                                     text = "",
                                     x = offset.x,
                                     y = offset.y,
-                                    width = 200f,
-                                    height = 60f,
+                                    width = 0.34f,
+                                    height = 0.08f,
                                     color = uiState.currentColor,
                                     fontSize = uiState.currentFontSize
                                 )
@@ -429,7 +499,6 @@ fun PdfViewerScreen(viewModel: PdfViewModel) {
         }
     }
 
-    // Text Annotation Dialog
     if (showTextDialog) {
         AlertDialog(
             onDismissRequest = { showTextDialog = false },
@@ -493,7 +562,6 @@ fun PdfViewerScreen(viewModel: PdfViewModel) {
         )
     }
 
-    // Signature Picker Dialog
     if (showSignaturePicker) {
         SignaturePickerDialog(
             uiState = uiState,
@@ -503,18 +571,7 @@ fun PdfViewerScreen(viewModel: PdfViewModel) {
                 showSignaturePad = true
             },
             onSelectSignature = { uriString ->
-                val page = pendingSignaturePage
-                val spot = pendingSignatureSpot
-                val annotation = Annotation.ImageAnnotation(
-                    pageIndex = page,
-                    uriString = uriString,
-                    x = spot?.x ?: 0.3f,
-                    y = spot?.y ?: 0.4f,
-                    width = 180f,
-                    height = 90f
-                )
-                viewModel.addAnnotation(page, annotation)
-                selectedAnnotationId = annotation.id
+                placeSignature(uriString)
                 showSignaturePicker = false
             },
             onDeleteSignature = { uriString ->
@@ -523,24 +580,12 @@ fun PdfViewerScreen(viewModel: PdfViewModel) {
         )
     }
 
-    // Signature Pad Drawing Dialog
     if (showSignaturePad) {
         SignaturePadDialog(
             onDismiss = { showSignaturePad = false },
             onSave = { bitmap ->
                 viewModel.saveSignature(context, bitmap) { uriString ->
-                    val page = pendingSignaturePage
-                    val spot = pendingSignatureSpot
-                    val annotation = Annotation.ImageAnnotation(
-                        pageIndex = page,
-                        uriString = uriString,
-                        x = spot?.x ?: 0.3f,
-                        y = spot?.y ?: 0.4f,
-                        width = 180f,
-                        height = 90f
-                    )
-                    viewModel.addAnnotation(page, annotation)
-                    selectedAnnotationId = annotation.id
+                    placeSignature(uriString)
                     showSignaturePad = false
                 }
             }
@@ -608,7 +653,9 @@ fun SignaturePickerDialog(
                                             val bmp = android.graphics.BitmapFactory.decodeStream(inputStream)
                                             inputStream?.close()
                                             bmp
-                                        } catch (_: Exception) { null }
+                                        } catch (_: Exception) {
+                                            null
+                                        }
                                     }
 
                                     if (bitmap != null) {
@@ -617,7 +664,8 @@ fun SignaturePickerDialog(
                                             contentDescription = "Signature",
                                             modifier = Modifier
                                                 .height(50.dp)
-                                                .width(120.dp)
+                                                .width(120.dp),
+                                            contentScale = ContentScale.Fit
                                         )
                                     } else {
                                         Text("Signature ${index + 1}")
@@ -646,7 +694,9 @@ fun SignaturePadDialog(
     onDismiss: () -> Unit,
     onSave: (Bitmap) -> Unit
 ) {
-    var pathPoints by remember { mutableStateOf<List<Offset>>(emptyList()) }
+    var strokes by remember { mutableStateOf<List<List<Offset>>>(emptyList()) }
+    var currentStroke by remember { mutableStateOf<List<Offset>>(emptyList()) }
+    var padSize by remember { mutableStateOf(IntSize.Zero) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -663,61 +713,85 @@ fun SignaturePadDialog(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
+                            .onSizeChanged { padSize = it }
                             .pointerInput(Unit) {
                                 detectDragGestures(
                                     onDragStart = { offset ->
-                                        pathPoints = pathPoints + offset
+                                        currentStroke = listOf(offset)
                                     },
                                     onDrag = { change, _ ->
-                                        pathPoints = pathPoints + change.position
+                                        currentStroke = currentStroke + change.position
+                                    },
+                                    onDragEnd = {
+                                        if (currentStroke.size > 1) {
+                                            strokes = strokes + listOf(currentStroke)
+                                        }
+                                        currentStroke = emptyList()
+                                    },
+                                    onDragCancel = {
+                                        currentStroke = emptyList()
                                     }
                                 )
                             }
                     ) {
                         Canvas(modifier = Modifier.fillMaxSize()) {
-                            if (pathPoints.size > 1) {
-                                val path = Path().apply {
-                                    moveTo(pathPoints[0].x, pathPoints[0].y)
-                                    for (i in 1 until pathPoints.size) {
-                                        lineTo(pathPoints[i].x, pathPoints[i].y)
+                            val allStrokes = if (currentStroke.size > 1) strokes + listOf(currentStroke) else strokes
+                            for (points in allStrokes) {
+                                if (points.size > 1) {
+                                    val path = Path().apply {
+                                        moveTo(points[0].x, points[0].y)
+                                        for (i in 1 until points.size) {
+                                            lineTo(points[i].x, points[i].y)
+                                        }
                                     }
+                                    drawPath(
+                                        path = path,
+                                        color = Color.Black,
+                                        style = Stroke(width = 6f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                                    )
                                 }
-                                drawPath(
-                                    path = path,
-                                    color = Color.Black,
-                                    style = Stroke(width = 6f, cap = StrokeCap.Round, join = StrokeJoin.Round)
-                                )
                             }
                         }
                     }
                 }
                 Spacer(modifier = Modifier.height(8.dp))
-                TextButton(onClick = { pathPoints = emptyList() }) {
+                TextButton(onClick = {
+                    strokes = emptyList()
+                    currentStroke = emptyList()
+                }) {
                     Text("Clear Pad")
                 }
             }
         },
         confirmButton = {
             Button(
+                enabled = strokes.isNotEmpty(),
                 onClick = {
-                    if (pathPoints.size > 1) {
-                        val bitmap = Bitmap.createBitmap(600, 300, Bitmap.Config.ARGB_8888)
-                        val canvas = android.graphics.Canvas(bitmap)
-                        val paint = android.graphics.Paint().apply {
-                            color = android.graphics.Color.BLACK
-                            strokeWidth = 10f
-                            style = android.graphics.Paint.Style.STROKE
-                            strokeCap = android.graphics.Paint.Cap.ROUND
-                            strokeJoin = android.graphics.Paint.Join.ROUND
-                            isAntiAlias = true
-                        }
-                        for (i in 0 until pathPoints.size - 1) {
-                            val p1 = pathPoints[i]
-                            val p2 = pathPoints[i + 1]
-                            canvas.drawLine(p1.x * 2.5f, p1.y * 2.5f, p2.x * 2.5f, p2.y * 2.5f, paint)
-                        }
-                        onSave(bitmap)
+                    val width = padSize.width.coerceAtLeast(1)
+                    val height = padSize.height.coerceAtLeast(1)
+                    val scale = 2f
+                    val bitmap = Bitmap.createBitmap(
+                        (width * scale).toInt(),
+                        (height * scale).toInt(),
+                        Bitmap.Config.ARGB_8888
+                    )
+                    val canvas = android.graphics.Canvas(bitmap)
+                    val paint = android.graphics.Paint().apply {
+                        color = android.graphics.Color.BLACK
+                        strokeWidth = 8f
+                        style = android.graphics.Paint.Style.STROKE
+                        strokeCap = android.graphics.Paint.Cap.ROUND
+                        strokeJoin = android.graphics.Paint.Join.ROUND
+                        isAntiAlias = true
                     }
+                    for (points in strokes) {
+                        for (i in 0 until points.size - 1) {
+                            val p1 = points[i]
+                            val p2 = points[i + 1]
+                            canvas.drawLine(p1.x * scale, p1.y * scale, p2.x * scale, p2.y * scale, paint)
+                        }
+                    }
+                    onSave(bitmap)
                 }
             ) {
                 Text("Save Signature")
@@ -744,21 +818,25 @@ fun PdfPageView(
     onAddImageBoxRequested: (Rect, Int) -> Unit
 ) {
     val context = LocalContext.current
+    val density = LocalDensity.current
     var bitmap by remember(pageIndex) { mutableStateOf<Bitmap?>(null) }
     var currentPathPoints by remember { mutableStateOf<List<Offset>>(emptyList()) }
     var dragStartOffset by remember { mutableStateOf<Offset?>(null) }
     var dragCurrentOffset by remember { mutableStateOf<Offset?>(null) }
 
-    LaunchedEffect(pageIndex) {
+    val pageSize = uiState.pageSizes.getOrNull(pageIndex) ?: PdfPageSize(595, 842)
+    val aspect = pageSize.width.toFloat() / pageSize.height.toFloat()
+
+    LaunchedEffect(pageIndex, pageSize.width, pageSize.height) {
         withContext(Dispatchers.IO) {
-            bitmap = viewModel.renderPageToBitmap(pageIndex, 1190, 1684)
+            bitmap = viewModel.renderPageToBitmap(pageIndex, 1400)
         }
     }
 
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .aspectRatio(595f / 842f)
+            .aspectRatio(aspect)
             .shadow(4.dp, RoundedCornerShape(8.dp)),
         shape = RoundedCornerShape(8.dp),
         colors = CardDefaults.cardColors(containerColor = Color.White)
@@ -773,15 +851,20 @@ fun PdfPageView(
                     layoutWidth = size.width.toFloat().coerceAtLeast(1f)
                     layoutHeight = size.height.toFloat().coerceAtLeast(1f)
                 }
-                .pointerInput(uiState.activeTool) {
+                .pointerInput(uiState.activeTool, layoutWidth, layoutHeight) {
                     when (uiState.activeTool) {
                         ToolType.PEN, ToolType.HIGHLIGHTER -> {
                             detectDragGestures(
                                 onDragStart = { offset ->
-                                    currentPathPoints = listOf(offset)
+                                    currentPathPoints = listOf(
+                                        Offset(offset.x / layoutWidth, offset.y / layoutHeight)
+                                    )
                                 },
                                 onDrag = { change, _ ->
-                                    currentPathPoints = currentPathPoints + change.position
+                                    currentPathPoints = currentPathPoints + Offset(
+                                        change.position.x / layoutWidth,
+                                        change.position.y / layoutHeight
+                                    )
                                 },
                                 onDragEnd = {
                                     if (currentPathPoints.isNotEmpty()) {
@@ -794,9 +877,9 @@ fun PdfPageView(
                                                 uiState.currentColor
                                             },
                                             strokeWidth = if (uiState.activeTool == ToolType.HIGHLIGHTER) {
-                                                uiState.strokeWidth * 2.5f
+                                                (uiState.strokeWidth * 2.5f) / layoutWidth
                                             } else {
-                                                uiState.strokeWidth
+                                                uiState.strokeWidth / layoutWidth
                                             },
                                             isHighlighter = uiState.activeTool == ToolType.HIGHLIGHTER
                                         )
@@ -812,20 +895,20 @@ fun PdfPageView(
                         ToolType.TEXT -> {
                             detectTapGestures(
                                 onTap = { offset ->
-                                    val normalizedX = offset.x / size.width.toFloat()
-                                    val normalizedY = offset.y / size.height.toFloat()
-                                    val spot = Offset(normalizedX, normalizedY)
-                                    onSpotTapped(spot, pageIndex)
+                                    onAddTextBoxRequested(
+                                        Offset(offset.x / layoutWidth, offset.y / layoutHeight),
+                                        pageIndex
+                                    )
                                 }
                             )
                         }
                         ToolType.VIEW -> {
                             detectTapGestures(
                                 onTap = { offset ->
-                                    val normalizedX = offset.x / size.width.toFloat()
-                                    val normalizedY = offset.y / size.height.toFloat()
-                                    val spot = Offset(normalizedX, normalizedY)
-                                    onSpotTapped(spot, pageIndex)
+                                    onSpotTapped(
+                                        Offset(offset.x / layoutWidth, offset.y / layoutHeight),
+                                        pageIndex
+                                    )
                                 }
                             )
                         }
@@ -845,10 +928,10 @@ fun PdfPageView(
                                     dragCurrentOffset = null
 
                                     if (start != null && current != null) {
-                                        val x = min(start.x, current.x)
-                                        val y = min(start.y, current.y)
-                                        val width = max(60f, abs(current.x - start.x))
-                                        val height = max(40f, abs(current.y - start.y))
+                                        val x = min(start.x, current.x) / layoutWidth
+                                        val y = min(start.y, current.y) / layoutHeight
+                                        val width = max(0.08f, abs(current.x - start.x) / layoutWidth)
+                                        val height = max(0.06f, abs(current.y - start.y) / layoutHeight)
                                         val rect = Rect(x, y, x + width, y + height)
                                         onAddImageBoxRequested(rect, pageIndex)
                                     }
@@ -859,7 +942,17 @@ fun PdfPageView(
                                 }
                             )
                         }
-                        else -> {}
+                        ToolType.ERASER -> {
+                            detectTapGestures(
+                                onTap = { offset ->
+                                    viewModel.eraseAt(
+                                        pageIndex,
+                                        offset.x / layoutWidth,
+                                        offset.y / layoutHeight
+                                    )
+                                }
+                            )
+                        }
                     }
                 }
         ) {
@@ -867,10 +960,10 @@ fun PdfPageView(
             androidx.compose.foundation.Image(
                 bitmap = imgBitmap.asImageBitmap(),
                 contentDescription = "PDF Page ${pageIndex + 1}",
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.FillBounds
             )
 
-            // Canvas for rendering freehand paths
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val annotations = uiState.annotations[pageIndex] ?: emptyList()
                 for (ann in annotations) {
@@ -878,16 +971,16 @@ fun PdfPageView(
                         val pts = ann.points
                         if (pts.size > 1) {
                             val path = Path().apply {
-                                moveTo(pts[0].x, pts[0].y)
+                                moveTo(pts[0].x * size.width, pts[0].y * size.height)
                                 for (i in 1 until pts.size) {
-                                    lineTo(pts[i].x, pts[i].y)
+                                    lineTo(pts[i].x * size.width, pts[i].y * size.height)
                                 }
                             }
                             drawPath(
                                 path = path,
                                 color = ann.color,
                                 style = Stroke(
-                                    width = ann.strokeWidth,
+                                    width = ann.strokeWidth * size.width,
                                     cap = StrokeCap.Round,
                                     join = StrokeJoin.Round
                                 )
@@ -896,12 +989,11 @@ fun PdfPageView(
                     }
                 }
 
-                // Draw active path being dragged
                 if (currentPathPoints.size > 1) {
                     val activePath = Path().apply {
-                        moveTo(currentPathPoints[0].x, currentPathPoints[0].y)
+                        moveTo(currentPathPoints[0].x * size.width, currentPathPoints[0].y * size.height)
                         for (i in 1 until currentPathPoints.size) {
-                            lineTo(currentPathPoints[i].x, currentPathPoints[i].y)
+                            lineTo(currentPathPoints[i].x * size.width, currentPathPoints[i].y * size.height)
                         }
                     }
                     drawPath(
@@ -912,14 +1004,17 @@ fun PdfPageView(
                             uiState.currentColor
                         },
                         style = Stroke(
-                            width = if (uiState.activeTool == ToolType.HIGHLIGHTER) uiState.strokeWidth * 2.5f else uiState.strokeWidth,
+                            width = if (uiState.activeTool == ToolType.HIGHLIGHTER) {
+                                uiState.strokeWidth * 2.5f
+                            } else {
+                                uiState.strokeWidth
+                            },
                             cap = StrokeCap.Round,
                             join = StrokeJoin.Round
                         )
                     )
                 }
 
-                // Draw active drag bounding box preview for image tool
                 val start = dragStartOffset
                 val current = dragCurrentOffset
                 if (start != null && current != null && uiState.activeTool == ToolType.IMAGE) {
@@ -930,137 +1025,111 @@ fun PdfPageView(
                     drawRect(
                         color = Color.Blue.copy(alpha = 0.3f),
                         topLeft = Offset(x, y),
-                        size = androidx.compose.ui.geometry.Size(w, h)
+                        size = Size(w, h)
                     )
                     drawRect(
                         color = Color.Blue,
                         topLeft = Offset(x, y),
-                        size = androidx.compose.ui.geometry.Size(w, h),
+                        size = Size(w, h),
                         style = Stroke(width = 3f)
                     )
                 }
             }
 
-            // Render interactive Text & Image / Signature Annotations over the page
             val annotations = uiState.annotations[pageIndex] ?: emptyList()
             for (ann in annotations) {
                 if (ann is Annotation.TextAnnotation) {
                     val screenX = ann.x * layoutWidth
                     val screenY = ann.y * layoutHeight
-
-                    var boxX by remember(ann.id) { mutableStateOf(screenX) }
-                    var boxY by remember(ann.id) { mutableStateOf(screenY) }
-
-                    var boxWidth by remember(ann.id, ann.width) { mutableStateOf(ann.width) }
-                    var boxHeight by remember(ann.id, ann.height) { mutableStateOf(ann.height) }
-                    var isSelected by remember { mutableStateOf(false) }
-                    isSelected = (ann.id == selectedAnnotationId)
+                    var boxX by remember(ann.id, layoutWidth, ann.x) { mutableStateOf(screenX) }
+                    var boxY by remember(ann.id, layoutHeight, ann.y) { mutableStateOf(screenY) }
+                    var boxWidth by remember(ann.id, layoutWidth, ann.width) { mutableStateOf(ann.width * layoutWidth) }
+                    var boxHeight by remember(ann.id, layoutHeight, ann.height) { mutableStateOf(ann.height * layoutHeight) }
+                    val isSelected = ann.id == selectedAnnotationId
                     val isEmpty = ann.text.isEmpty()
+                    val fontSp = with(density) { (ann.fontSize * layoutWidth / 595f).toSp() }
 
-                    if (!isEmpty && !isSelected) {
-                        Box(
-                            modifier = Modifier
-                                .offset { IntOffset(boxX.toInt(), boxY.toInt()) }
-                                .pointerInput(ann.id) {
-                                    detectDragGestures(
-                                        onDrag = { change, dragAmount ->
-                                            boxX += dragAmount.x
-                                            boxY += dragAmount.y
-                                            change.consume()
-                                        },
-                                        onDragEnd = {
-                                            val normX = boxX / layoutWidth
-                                            val normY = boxY / layoutHeight
-                                            viewModel.updateAnnotationPosition(pageIndex, ann.id, normX, normY)
-                                        }
-                                    )
-                                }
-                                .clickable {
-                                    isSelected = true
-                                    onSelectAnnotation(ann.id)
-                                },
-                            contentAlignment = Alignment.TopStart
-                        ) {
-                            Text(
-                                text = ann.text,
-                                color = ann.color,
-                                fontSize = (ann.fontSize * (layoutWidth / 595f)).sp
+                    Box(
+                        modifier = Modifier
+                            .offset { IntOffset(boxX.toInt(), boxY.toInt()) }
+                            .size(
+                                width = with(density) { boxWidth.toDp() },
+                                height = with(density) { boxHeight.toDp() }
                             )
-                        }
-                    } else {
-                        Box(
-                            modifier = Modifier
-                                .offset { IntOffset(boxX.toInt(), boxY.toInt()) }
-                                .width(boxWidth.dp)
-                                .height(boxHeight.dp)
-                                .background(Color(0xFFFFF9C4).copy(alpha = 0.5f), RoundedCornerShape(4.dp))
-                                .border(1.dp, Color.Blue, RoundedCornerShape(4.dp))
-                                .pointerInput(ann.id) {
-                                    detectDragGestures(
-                                        onDrag = { change, dragAmount ->
-                                            boxX += dragAmount.x
-                                            boxY += dragAmount.y
-                                            change.consume()
-                                        },
-                                        onDragEnd = {
-                                            val normX = boxX / layoutWidth
-                                            val normY = boxY / layoutHeight
-                                            viewModel.updateAnnotationPosition(pageIndex, ann.id, normX, normY)
-                                        }
-                                    )
-                                }
-                                .clickable {
+                            .then(
+                                if (isEmpty || isSelected) {
+                                    Modifier
+                                        .background(Color(0xFFFFF9C4).copy(alpha = 0.5f), RoundedCornerShape(4.dp))
+                                        .border(1.dp, Color.Blue, RoundedCornerShape(4.dp))
+                                } else Modifier
+                            )
+                            .pointerInput(ann.id, layoutWidth, layoutHeight) {
+                                detectDragGestures(
+                                    onDrag = { change, dragAmount ->
+                                        boxX += dragAmount.x
+                                        boxY += dragAmount.y
+                                        change.consume()
+                                    },
+                                    onDragEnd = {
+                                        viewModel.updateAnnotationPosition(
+                                            pageIndex,
+                                            ann.id,
+                                            boxX / layoutWidth,
+                                            boxY / layoutHeight
+                                        )
+                                    }
+                                )
+                            }
+                            .clickable {
+                                onSelectAnnotation(ann.id)
+                                if (isEmpty || isSelected) {
                                     onEditTextRequested(ann)
-                                },
-                            contentAlignment = Alignment.TopStart
-                        ) {
-                            Text(
-                                text = if (isEmpty) "Type here..." else ann.text,
-                                color = if (isEmpty) Color.Gray else ann.color,
-                                fontSize = (ann.fontSize * (layoutWidth / 595f)).sp,
-                                maxLines = 5
-                            )
+                                }
+                            },
+                        contentAlignment = Alignment.TopStart
+                    ) {
+                        Text(
+                            text = if (isEmpty) "Type here..." else ann.text,
+                            color = if (isEmpty) Color.Gray else ann.color,
+                            fontSize = fontSp,
+                            maxLines = 5
+                        )
 
+                        if (isEmpty || isSelected) {
                             Canvas(
                                 modifier = Modifier
                                     .matchParentSize()
                                     .graphicsLayer(clip = false)
                             ) {
-                                val dashEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(10f, 10f), 0f)
-                                val startY = -150f
-                                val endY = size.height + 150f
-
+                                val dashEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 10f), 0f)
                                 drawLine(
                                     color = Color.Blue,
-                                    start = Offset(0f, startY),
-                                    end = Offset(0f, endY),
+                                    start = Offset(0f, -150f),
+                                    end = Offset(0f, size.height + 150f),
                                     strokeWidth = 2f,
                                     pathEffect = dashEffect
                                 )
-
                                 drawLine(
                                     color = Color.Blue,
-                                    start = Offset(size.width, startY),
-                                    end = Offset(size.width, endY),
+                                    start = Offset(size.width, -150f),
+                                    end = Offset(size.width, size.height + 150f),
                                     strokeWidth = 2f,
                                     pathEffect = dashEffect
                                 )
                             }
 
-                            if (isEmpty || isSelected) {
-                                IconButton(
-                                    onClick = { viewModel.removeAnnotation(pageIndex, ann.id) },
-                                    modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .size(24.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Close,
-                                        contentDescription = "Delete Text Box",
-                                        tint = Color.DarkGray,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                }
+                            IconButton(
+                                onClick = { viewModel.removeAnnotation(pageIndex, ann.id) },
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .size(24.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Delete Text Box",
+                                    tint = Color.DarkGray,
+                                    modifier = Modifier.size(14.dp)
+                                )
                             }
 
                             Box(
@@ -1076,7 +1145,12 @@ fun PdfPageView(
                                                 change.consume()
                                             },
                                             onDragEnd = {
-                                                viewModel.updateAnnotationSize(pageIndex, ann.id, boxWidth, boxHeight)
+                                                viewModel.updateAnnotationSize(
+                                                    pageIndex,
+                                                    ann.id,
+                                                    boxWidth / layoutWidth,
+                                                    boxHeight / layoutHeight
+                                                )
                                             }
                                         )
                                     }
@@ -1084,31 +1158,27 @@ fun PdfPageView(
                         }
                     }
                 } else if (ann is Annotation.ImageAnnotation) {
-                    val isSelected = (ann.id == selectedAnnotationId)
-
-                    val screenX = if (ann.x <= 1.0f) ann.x * layoutWidth else ann.x
-                    val screenY = if (ann.y <= 1.0f) ann.y * layoutHeight else ann.y
-
-                    var boxX by remember(ann.id) { mutableStateOf(screenX) }
-                    var boxY by remember(ann.id) { mutableStateOf(screenY) }
-                    var boxWidth by remember(ann.id, ann.width) { mutableStateOf(ann.width) }
-                    var boxHeight by remember(ann.id, ann.height) { mutableStateOf(ann.height) }
+                    val isSelected = ann.id == selectedAnnotationId
+                    var boxX by remember(ann.id, layoutWidth, ann.x) { mutableStateOf(ann.x * layoutWidth) }
+                    var boxY by remember(ann.id, layoutHeight, ann.y) { mutableStateOf(ann.y * layoutHeight) }
+                    var boxWidth by remember(ann.id, layoutWidth, ann.width) { mutableStateOf(ann.width * layoutWidth) }
+                    var boxHeight by remember(ann.id, layoutHeight, ann.height) { mutableStateOf(ann.height * layoutHeight) }
 
                     Box(
                         modifier = Modifier
                             .offset { IntOffset(boxX.toInt(), boxY.toInt()) }
-                            .width(boxWidth.dp)
-                            .height(boxHeight.dp)
+                            .size(
+                                width = with(density) { boxWidth.toDp() },
+                                height = with(density) { boxHeight.toDp() }
+                            )
                             .then(
                                 if (isSelected) {
                                     Modifier
                                         .background(Color.Blue.copy(alpha = 0.1f), RoundedCornerShape(4.dp))
                                         .border(1.dp, Color.Blue, RoundedCornerShape(4.dp))
-                                } else {
-                                    Modifier
-                                }
+                                } else Modifier
                             )
-                            .pointerInput(ann.id) {
+                            .pointerInput(ann.id, layoutWidth, layoutHeight) {
                                 detectDragGestures(
                                     onDrag = { change, dragAmount ->
                                         boxX += dragAmount.x
@@ -1116,32 +1186,36 @@ fun PdfPageView(
                                         change.consume()
                                     },
                                     onDragEnd = {
-                                        val normX = boxX / layoutWidth
-                                        val normY = boxY / layoutHeight
-                                        viewModel.updateAnnotationPosition(pageIndex, ann.id, normX, normY)
+                                        viewModel.updateAnnotationPosition(
+                                            pageIndex,
+                                            ann.id,
+                                            boxX / layoutWidth,
+                                            boxY / layoutHeight
+                                        )
                                     }
                                 )
                             }
-                            .clickable {
-                                onSelectAnnotation(ann.id)
-                            },
+                            .clickable { onSelectAnnotation(ann.id) },
                         contentAlignment = Alignment.TopStart
                     ) {
-                        val bitmap = remember(ann.uriString) {
+                        val stampBitmap = remember(ann.uriString) {
                             try {
                                 val uri = Uri.parse(ann.uriString)
                                 val inputStream = context.contentResolver.openInputStream(uri)
                                 val bmp = android.graphics.BitmapFactory.decodeStream(inputStream)
                                 inputStream?.close()
                                 bmp
-                            } catch (_: Exception) { null }
+                            } catch (_: Exception) {
+                                null
+                            }
                         }
 
-                        if (bitmap != null) {
+                        if (stampBitmap != null) {
                             androidx.compose.foundation.Image(
-                                bitmap = bitmap.asImageBitmap(),
+                                bitmap = stampBitmap.asImageBitmap(),
                                 contentDescription = "Signature or Image",
-                                modifier = Modifier.fillMaxSize()
+                                modifier = Modifier.fillMaxSize(),
+                                contentScale = ContentScale.FillBounds
                             )
                         }
 
@@ -1173,7 +1247,12 @@ fun PdfPageView(
                                                 change.consume()
                                             },
                                             onDragEnd = {
-                                                viewModel.updateAnnotationSize(pageIndex, ann.id, boxWidth, boxHeight)
+                                                viewModel.updateAnnotationSize(
+                                                    pageIndex,
+                                                    ann.id,
+                                                    boxWidth / layoutWidth,
+                                                    boxHeight / layoutHeight
+                                                )
                                             }
                                         )
                                     }

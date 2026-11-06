@@ -1099,12 +1099,18 @@ fun PdfPageView(
             val annotations = uiState.annotations[pageIndex] ?: emptyList()
             for (ann in annotations) {
                 if (ann is Annotation.TextAnnotation) {
-                    val screenX = ann.x * layoutWidth
-                    val screenY = ann.y * layoutHeight
-                    var boxX by remember(ann.id, layoutWidth, ann.x) { mutableStateOf(screenX) }
-                    var boxY by remember(ann.id, layoutHeight, ann.y) { mutableStateOf(screenY) }
-                    var boxWidth by remember(ann.id, layoutWidth, ann.width) { mutableStateOf(ann.width * layoutWidth) }
-                    var boxHeight by remember(ann.id, layoutHeight, ann.height) { mutableStateOf(ann.height * layoutHeight) }
+                    var boxX by remember(ann.id) { mutableStateOf(ann.x * layoutWidth) }
+                    var boxY by remember(ann.id) { mutableStateOf(ann.y * layoutHeight) }
+                    var boxWidth by remember(ann.id) { mutableStateOf(ann.width * layoutWidth) }
+                    var boxHeight by remember(ann.id) { mutableStateOf(ann.height * layoutHeight) }
+
+                    LaunchedEffect(ann.x, ann.y, ann.width, ann.height, layoutWidth, layoutHeight) {
+                        boxX = ann.x * layoutWidth
+                        boxY = ann.y * layoutHeight
+                        boxWidth = ann.width * layoutWidth
+                        boxHeight = ann.height * layoutHeight
+                    }
+
                     val isSelected = ann.id == selectedAnnotationId
                     val isEmpty = ann.text.isEmpty()
                     val fontSp = with(density) { (ann.fontSize * layoutWidth / 595f).toSp() }
@@ -1123,7 +1129,7 @@ fun PdfPageView(
                                         .border(1.dp, Color.Blue, RoundedCornerShape(4.dp))
                                 } else Modifier
                             )
-                            .pointerInput(ann.id, layoutWidth, layoutHeight) {
+                            .pointerInput(ann.id) {
                                 detectDragGestures(
                                     onDrag = { change, dragAmount ->
                                         boxX += dragAmount.x
@@ -1200,8 +1206,8 @@ fun PdfPageView(
                                     .pointerInput(ann.id + "_resize") {
                                         detectDragGestures(
                                             onDrag = { change, dragAmount ->
-                                                boxWidth += dragAmount.x
-                                                boxHeight += dragAmount.y
+                                                boxWidth = (boxWidth + dragAmount.x).coerceAtLeast(30f)
+                                                boxHeight = (boxHeight + dragAmount.y).coerceAtLeast(20f)
                                                 change.consume()
                                             },
                                             onDragEnd = {
@@ -1219,10 +1225,17 @@ fun PdfPageView(
                     }
                 } else if (ann is Annotation.ImageAnnotation) {
                     val isSelected = ann.id == selectedAnnotationId
-                    var boxX by remember(ann.id, layoutWidth, ann.x) { mutableStateOf(ann.x * layoutWidth) }
-                    var boxY by remember(ann.id, layoutHeight, ann.y) { mutableStateOf(ann.y * layoutHeight) }
-                    var boxWidth by remember(ann.id, layoutWidth, ann.width) { mutableStateOf(ann.width * layoutWidth) }
-                    var boxHeight by remember(ann.id, layoutHeight, ann.height) { mutableStateOf(ann.height * layoutHeight) }
+                    var boxX by remember(ann.id) { mutableStateOf(ann.x * layoutWidth) }
+                    var boxY by remember(ann.id) { mutableStateOf(ann.y * layoutHeight) }
+                    var boxWidth by remember(ann.id) { mutableStateOf(ann.width * layoutWidth) }
+                    var boxHeight by remember(ann.id) { mutableStateOf(ann.height * layoutHeight) }
+
+                    LaunchedEffect(ann.x, ann.y, ann.width, ann.height, layoutWidth, layoutHeight) {
+                        boxX = ann.x * layoutWidth
+                        boxY = ann.y * layoutHeight
+                        boxWidth = ann.width * layoutWidth
+                        boxHeight = ann.height * layoutHeight
+                    }
 
                     Box(
                         modifier = Modifier
@@ -1238,7 +1251,7 @@ fun PdfPageView(
                                         .border(1.dp, Color.Blue, RoundedCornerShape(4.dp))
                                 } else Modifier
                             )
-                            .pointerInput(ann.id, layoutWidth, layoutHeight) {
+                            .pointerInput(ann.id) {
                                 detectDragGestures(
                                     onDrag = { change, dragAmount ->
                                         boxX += dragAmount.x
@@ -1300,7 +1313,7 @@ fun PdfPageView(
                                     .align(Alignment.BottomEnd)
                                     .size(16.dp)
                                     .background(Color.Blue, RoundedCornerShape(2.dp))
-                                    .pointerInput(ann.id + "_resize", layoutWidth, layoutHeight) {
+                                    .pointerInput(ann.id + "_resize") {
                                         detectDragGestures(
                                             onDrag = { change, dragAmount ->
                                                 val bitmapRatio = if (stampBitmap != null && stampBitmap.height > 0) {

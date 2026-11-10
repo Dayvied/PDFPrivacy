@@ -8,6 +8,7 @@ enum class ToolType {
     PEN,
     HIGHLIGHTER,
     TEXT,
+    BOX_TEXT,
     IMAGE,
     ERASER
 }
@@ -36,7 +37,9 @@ sealed class Annotation {
         val width: Float = 0.34f,
         val height: Float = 0.08f,
         val color: Color,
-        val fontSize: Float = 16f
+        val fontSize: Float = 16f,
+        val letterSpacing: Float = 0f,
+        val lineHeightMultiplier: Float = 1.2f
     ) : Annotation()
 
     /** x, y, width, height are fractions of the page (0..1). */
@@ -48,5 +51,20 @@ sealed class Annotation {
         val y: Float,
         val width: Float,
         val height: Float
+    ) : Annotation()
+
+    /** x, y, width, height are fractions of the page (0..1). */
+    data class BoxTextAnnotation(
+        override val id: String = java.util.UUID.randomUUID().toString(),
+        override val pageIndex: Int,
+        val text: String = "",
+        val boxCount: Int = 6,
+        val x: Float,
+        val y: Float,
+        val width: Float = 0.5f,
+        val height: Float = 0.08f,
+        val color: Color = Color.Black,
+        val fontSize: Float = 16f,
+        val showBorders: Boolean = true
     ) : Annotation()
 }

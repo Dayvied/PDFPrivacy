@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Paint
 import android.graphics.RectF
+import android.graphics.Typeface
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.ParcelFileDescriptor
@@ -177,12 +178,18 @@ class PdfViewModel : ViewModel() {
         _uiState.update { it.copy(currentFontSize = size) }
     }
 
+    private fun calculateMinHeight(text: String, fontSize: Float, lineHeightMultiplier: Float): Float {
+        val lineCount = max(1, text.split("\n").size + (text.length / 25))
+        return (lineCount * fontSize * lineHeightMultiplier / 842f).coerceIn(0.04f, 0.8f)
+    }
+
     fun updateTextFontSize(pageIndex: Int, annotationId: String, newFontSize: Float) {
         _uiState.update { state ->
             val currentList = state.annotations[pageIndex] ?: return@update state
             val updatedList = currentList.map { ann ->
                 if (ann is Annotation.TextAnnotation && ann.id == annotationId) {
-                    ann.copy(fontSize = newFontSize)
+                    val minH = calculateMinHeight(ann.text, newFontSize, ann.lineHeightMultiplier)
+                    ann.copy(fontSize = newFontSize, height = max(ann.height, minH))
                 } else {
                     ann
                 }
@@ -279,6 +286,9 @@ class PdfViewModel : ViewModel() {
             is Annotation.TextAnnotation -> {
                 x in ann.x..(ann.x + ann.width) && y in ann.y..(ann.y + ann.height)
             }
+            is Annotation.BoxTextAnnotation -> {
+                x in ann.x..(ann.x + ann.width) && y in ann.y..(ann.y + ann.height)
+            }
             is Annotation.ImageAnnotation -> {
                 x in ann.x..(ann.x + ann.width) && y in ann.y..(ann.y + ann.height)
             }
@@ -320,6 +330,9 @@ class PdfViewModel : ViewModel() {
                     is Annotation.TextAnnotation -> if (ann.id == annotationId) {
                         ann.copy(x = newX.coerceIn(0f, 1f - ann.width), y = newY.coerceIn(0f, 1f - ann.height))
                     } else ann
+                    is Annotation.BoxTextAnnotation -> if (ann.id == annotationId) {
+                        ann.copy(x = newX.coerceIn(0f, 1f - ann.width), y = newY.coerceIn(0f, 1f - ann.height))
+                    } else ann
                     is Annotation.ImageAnnotation -> if (ann.id == annotationId) {
                         ann.copy(x = newX.coerceIn(0f, 1f - ann.width), y = newY.coerceIn(0f, 1f - ann.height))
                     } else ann
@@ -335,7 +348,69 @@ class PdfViewModel : ViewModel() {
             val currentList = state.annotations[pageIndex] ?: return@update state
             val updatedList = currentList.map { ann ->
                 if (ann is Annotation.TextAnnotation && ann.id == annotationId) {
-                    ann.copy(text = newText)
+                    val minH = calculateMinHeight(newText, ann.fontSize, ann.lineHeightMultiplier)
+                    ann.copy(text = newText, height = max(ann.height, minH))
+                } else {
+                    ann
+                }
+            }
+            state.copy(annotations = state.annotations + (pageIndex to updatedList))
+        }
+    }
+
+    fun updateTextLetterSpacing(pageIndex: Int, annotationId: String, newSpacing: Float) {
+        _uiState.update { state ->
+            val currentList = state.annotations[pageIndex] ?: return@update state
+            val updatedList = currentList.map { ann ->
+                if (ann is Annotation.TextAnnotation && ann.id == annotationId) {
+                    ann.copy(letterSpacing = newSpacing.coerceIn(0f, 10f))
+                } else {
+                    ann
+                }
+            }
+            state.copy(annotations = state.annotations + (pageIndex to updatedList))
+        }
+    }
+
+    fun updateTextLineHeight(pageIndex: Int, annotationId: String, newLineHeight: Float) {
+        _uiState.update { state ->
+            val currentList = state.annotations[pageIndex] ?: return@update state
+            val updatedList = currentList.map { ann ->
+                if (ann is Annotation.TextAnnotation && ann.id == annotationId) {
+                    val minH = calculateMinHeight(ann.text, ann.fontSize, newLineHeight)
+                    ann.copy(lineHeightMultiplier = newLineHeight.coerceIn(0.5f, 3.0f), height = max(ann.height, minH))
+                } else {
+                    ann
+                }
+            }
+            state.copy(annotations = state.annotations + (pageIndex to updatedList))
+        }
+    }
+
+    fun updateBoxTextContent(pageIndex: Int, annotationId: String, newText: String) {
+        _uiState.update { state ->
+            val currentList = state.annotations[pageIndex] ?: return@update state
+            val updatedList = currentList.map { ann ->
+                if (ann is Annotation.BoxTextAnnotation && ann.id == annotationId) {
+                    val count = ann.boxCount
+                    val clampedText = if (newText.length > count) newText.take(count) else newText
+                    ann.copy(text = clampedText)
+                } else {
+                    ann
+                }
+            }
+            state.copy(annotations = state.annotations + (pageIndex to updatedList))
+        }
+    }
+
+    fun updateBoxCount(pageIndex: Int, annotationId: String, newBoxCount: Int) {
+        _uiState.update { state ->
+            val currentList = state.annotations[pageIndex] ?: return@update state
+            val updatedList = currentList.map { ann ->
+                if (ann is Annotation.BoxTextAnnotation && ann.id == annotationId) {
+                    val count = newBoxCount.coerceIn(1, 30)
+                    val clampedText = if (ann.text.length > count) ann.text.take(count) else ann.text
+                    ann.copy(boxCount = count, text = clampedText)
                 } else {
                     ann
                 }
@@ -350,9 +425,17 @@ class PdfViewModel : ViewModel() {
             val updatedList = currentList.map { ann ->
                 when (ann) {
                     is Annotation.TextAnnotation -> if (ann.id == annotationId) {
+                        val lineCount = max(1, ann.text.split("\n").size + (ann.text.length / 25))
+                        val minH = (lineCount * ann.fontSize * ann.lineHeightMultiplier / 842f).coerceIn(0.04f, 0.6f)
                         ann.copy(
                             width = newWidth.coerceIn(0.08f, 1f - ann.x),
-                            height = newHeight.coerceIn(0.04f, 1f - ann.y)
+                            height = newHeight.coerceIn(minH, 1f - ann.y)
+                        )
+                    } else ann
+                    is Annotation.BoxTextAnnotation -> if (ann.id == annotationId) {
+                        ann.copy(
+                            width = newWidth.coerceIn(0.06f, 1f - ann.x),
+                            height = newHeight.coerceIn(0.015f, 1f - ann.y)
                         )
                     } else ann
                     is Annotation.ImageAnnotation -> if (ann.id == annotationId) {
@@ -417,15 +500,9 @@ class PdfViewModel : ViewModel() {
                                 val renderWidth = max(1, (pWidth * renderScale).toInt())
                                 val renderHeight = max(1, (pHeight * renderScale).toInt())
                                 val bitmap = Bitmap.createBitmap(renderWidth, renderHeight, Bitmap.Config.ARGB_8888)
-                                android.graphics.Canvas(bitmap).drawColor(android.graphics.Color.WHITE)
+                                val bitmapCanvas = android.graphics.Canvas(bitmap)
+                                bitmapCanvas.drawColor(android.graphics.Color.WHITE)
                                 page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                                canvas.drawBitmap(
-                                    bitmap,
-                                    null,
-                                    RectF(0f, 0f, pWidth.toFloat(), pHeight.toFloat()),
-                                    bitmapPaint
-                                )
-                                bitmap.recycle()
 
                                 val pageAnnotations = annotationsMap[i] ?: emptyList()
                                 for (ann in pageAnnotations) {
@@ -438,7 +515,7 @@ class PdfViewModel : ViewModel() {
                                                     (ann.color.green * 255).toInt(),
                                                     (ann.color.blue * 255).toInt()
                                                 )
-                                                strokeWidth = max(1f, ann.strokeWidth * pWidth)
+                                                strokeWidth = max(1f, ann.strokeWidth * renderWidth)
                                                 style = Paint.Style.STROKE
                                                 strokeCap = Paint.Cap.ROUND
                                                 strokeJoin = Paint.Join.ROUND
@@ -450,25 +527,62 @@ class PdfViewModel : ViewModel() {
                                             val points = ann.points
                                             if (points.size > 1) {
                                                 val path = android.graphics.Path().apply {
-                                                    moveTo(points[0].x * pWidth, points[0].y * pHeight)
+                                                    moveTo(points[0].x * renderWidth, points[0].y * renderHeight)
                                                     for (j in 1 until points.size) {
                                                         val previous = points[j - 1]
                                                         val current = points[j]
-                                                        val midX = ((previous.x + current.x) / 2f) * pWidth
-                                                        val midY = ((previous.y + current.y) / 2f) * pHeight
+                                                        val midX = ((previous.x + current.x) / 2f) * renderWidth
+                                                        val midY = ((previous.y + current.y) / 2f) * renderHeight
                                                         quadTo(
-                                                            previous.x * pWidth,
-                                                            previous.y * pHeight,
+                                                            previous.x * renderWidth,
+                                                            previous.y * renderHeight,
                                                             midX,
                                                             midY
                                                         )
                                                     }
-                                                    lineTo(points.last().x * pWidth, points.last().y * pHeight)
+                                                    lineTo(points.last().x * renderWidth, points.last().y * renderHeight)
                                                 }
-                                                canvas.drawPath(path, paint)
+                                                bitmapCanvas.drawPath(path, paint)
                                             } else if (points.size == 1) {
                                                 val p = points[0]
-                                                canvas.drawPoint(p.x * pWidth, p.y * pHeight, paint)
+                                                bitmapCanvas.drawPoint(p.x * renderWidth, p.y * renderHeight, paint)
+                                            }
+                                        }
+                                        is Annotation.BoxTextAnnotation -> {
+                                            val boxX = ann.x * renderWidth
+                                            val boxY = ann.y * renderHeight
+                                            val boxW = ann.width * renderWidth
+                                            val boxH = ann.height * renderHeight
+                                            val count = ann.boxCount.coerceAtLeast(1)
+                                            val cellW = boxW / count
+
+                                            val textPaint = TextPaint().apply {
+                                                color = android.graphics.Color.argb(
+                                                    (ann.color.alpha * 255).toInt(),
+                                                    (ann.color.red * 255).toInt(),
+                                                    (ann.color.green * 255).toInt(),
+                                                    (ann.color.blue * 255).toInt()
+                                                )
+                                                textSize = ann.fontSize * renderScale
+                                                textAlign = Paint.Align.CENTER
+                                                typeface = Typeface.DEFAULT_BOLD
+                                                isAntiAlias = true
+                                            }
+
+                                            for (c in 0 until count) {
+                                                val cellLeft = boxX + c * cellW
+                                                val cellTop = boxY
+                                                val cellRight = cellLeft + cellW
+                                                val cellBottom = boxY + boxH
+
+                                                val char = ann.text.getOrNull(c)
+                                                if (char != null && !char.isWhitespace()) {
+                                                    val charStr = char.toString()
+                                                    val fontMetrics = textPaint.fontMetrics
+                                                    val textCenterY = cellTop + (cellBottom - cellTop) / 2f - (fontMetrics.ascent + fontMetrics.descent) / 2f
+                                                    val textCenterX = cellLeft + cellW / 2f
+                                                    bitmapCanvas.drawText(charStr, textCenterX, textCenterY, textPaint)
+                                                }
                                             }
                                         }
                                         is Annotation.TextAnnotation -> {
@@ -480,17 +594,29 @@ class PdfViewModel : ViewModel() {
                                                         (ann.color.green * 255).toInt(),
                                                         (ann.color.blue * 255).toInt()
                                                     )
-                                                    textSize = ann.fontSize * (pWidth / 595f)
+                                                    textSize = ann.fontSize * renderScale
+                                                    letterSpacing = ann.letterSpacing / 10f
+                                                    typeface = Typeface.DEFAULT
                                                     isAntiAlias = true
+                                                    isSubpixelText = true
+                                                    isLinearText = true
                                                 }
-                                                val maxWidth = max(1, (ann.width * pWidth).toInt())
+                                                val defaultLineHeight = textPaint.descent() - textPaint.ascent()
+                                                val targetLineHeight = ann.fontSize * 1.2f * ann.lineHeightMultiplier * renderScale
+                                                val lineSpacingAdd = targetLineHeight - defaultLineHeight
+
+                                                val maxWidth = max(1, kotlin.math.ceil(ann.width * renderWidth).toInt())
                                                 val layout = StaticLayout.Builder
                                                     .obtain(ann.text, 0, ann.text.length, textPaint, maxWidth)
+                                                    .setLineSpacing(lineSpacingAdd, 1.0f)
+                                                    .setIncludePad(false)
+                                                    .setBreakStrategy(android.text.Layout.BREAK_STRATEGY_SIMPLE)
+                                                    .setHyphenationFrequency(android.text.Layout.HYPHENATION_FREQUENCY_NONE)
                                                     .build()
-                                                canvas.save()
-                                                canvas.translate(ann.x * pWidth, ann.y * pHeight)
-                                                layout.draw(canvas)
-                                                canvas.restore()
+                                                bitmapCanvas.save()
+                                                bitmapCanvas.translate(ann.x * renderWidth, ann.y * renderHeight)
+                                                layout.draw(bitmapCanvas)
+                                                bitmapCanvas.restore()
                                             }
                                         }
                                         is Annotation.ImageAnnotation -> {
@@ -505,12 +631,12 @@ class PdfViewModel : ViewModel() {
                                                 val imgBitmap = inputStream?.use { BitmapFactory.decodeStream(it) }
                                                 if (imgBitmap != null) {
                                                     val destRect = RectF(
-                                                        ann.x * pWidth,
-                                                        ann.y * pHeight,
-                                                        (ann.x + ann.width) * pWidth,
-                                                        (ann.y + ann.height) * pHeight
+                                                        ann.x * renderWidth,
+                                                        ann.y * renderHeight,
+                                                        (ann.x + ann.width) * renderWidth,
+                                                        (ann.y + ann.height) * renderHeight
                                                     )
-                                                    canvas.drawBitmap(imgBitmap, null, destRect, bitmapPaint)
+                                                    bitmapCanvas.drawBitmap(imgBitmap, null, destRect, bitmapPaint)
                                                     imgBitmap.recycle()
                                                 }
                                             } catch (_: Exception) {
@@ -518,6 +644,14 @@ class PdfViewModel : ViewModel() {
                                         }
                                     }
                                 }
+
+                                canvas.drawBitmap(
+                                    bitmap,
+                                    null,
+                                    RectF(0f, 0f, pWidth.toFloat(), pHeight.toFloat()),
+                                    bitmapPaint
+                                )
+                                bitmap.recycle()
 
                                 pdfDoc.finishPage(pdfPage)
                             }

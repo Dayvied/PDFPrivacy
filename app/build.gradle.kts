@@ -77,6 +77,9 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
 
     // Dagger Hilt
+    // PDF content-stream editing
+    implementation(libs.pdfbox.android)
+
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)
     implementation("androidx.hilt:hilt-navigation-compose:1.2.0")

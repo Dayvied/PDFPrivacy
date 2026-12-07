@@ -37,6 +37,26 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material3.RadioButton
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import com.press.pdfeditor.model.FormWidget
+import com.press.pdfeditor.model.FormFieldType
+import com.press.pdfeditor.model.FormEdit
+import androidx.compose.material.icons.filled.Assignment
+import androidx.compose.material.icons.filled.ArrowForward
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.material.icons.filled.EditNote
+import androidx.compose.material.icons.filled.GridView
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material.icons.filled.BorderAll
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
@@ -61,8 +81,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
@@ -78,6 +96,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -146,6 +165,11 @@ fun PdfViewerScreen(viewModel: PdfViewModel) {
     var editingAnnotationId by remember { mutableStateOf<String?>(null) }
     var selectedAnnotationId by remember { mutableStateOf<String?>(null) }
 
+    var showPageManager by remember { mutableStateOf(false) }
+    // Form-filling state: a signature field being signed, a combo/list field being chosen, and the banner.
+    var signatureTarget by remember { mutableStateOf<FormWidget?>(null) }
+    var choiceDialogWidget by remember { mutableStateOf<FormWidget?>(null) }
+    var formBannerDismissed by remember(uiState.fileName) { mutableStateOf(false) }
     var showSignaturePicker by remember { mutableStateOf(false) }
     var showSignaturePad by remember { mutableStateOf(false) }
     var pendingSignatureSpot by remember { mutableStateOf<Offset?>(null) }
@@ -209,9 +233,16 @@ fun PdfViewerScreen(viewModel: PdfViewModel) {
             pageSize.width.toFloat() / pageSize.height.toFloat()
         } else 1f
 
-        val calculatedWidth = targetWidth
+        val target = signatureTarget
+        signatureTarget = null
+        // Signing a form field: fit the signature inside the field's box, keeping its aspect ratio.
+        val calculatedWidth = if (target != null) {
+            minOf(target.width * 0.95f, target.height * 0.9f * bitmapAspect / pageAspect)
+        } else targetWidth
         val calculatedHeight = (calculatedWidth / bitmapAspect) * pageAspect
-        val spot = pendingSignatureSpot ?: Offset(0.55f, 0.78f)
+        val spot = if (target != null) {
+            Offset(target.x + target.width / 2f, target.y + target.height / 2f)
+        } else pendingSignatureSpot ?: Offset(0.55f, 0.78f)
 
         val annotation = Annotation.ImageAnnotation(
             pageIndex = page,
@@ -358,8 +389,157 @@ fun PdfViewerScreen(viewModel: PdfViewModel) {
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(MaterialTheme.colorScheme.surfaceContainer)
+                    .imePadding()
             ) {
-                if (uiState.activeTool != ToolType.VIEW) {
+                if (uiState.activeTool == ToolType.EDIT_TEXT) {
+                    val selectedRun = uiState.textRuns.values.flatten().find { it.id == uiState.selectedTextRunId }
+                    var editText by remember(selectedRun?.id) { mutableStateOf(selectedRun?.text ?: "") }
+                    val applyEdit = {
+                        if (selectedRun != null && selectedRun.editable && editText != selectedRun.text && !uiState.isApplyingEdit) {
+                            viewModel.commitTextEdit(context, selectedRun, editText) { ok, msg ->
+                                snackbarMessage = if (ok) msg ?: "Text updated" else "Edit failed: $msg"
+                            }
+                        }
+                    }
+                    if (selectedRun == null) {
+                        Text(
+                            text = "Tap highlighted text on the page to edit it",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+                        )
+                    } else {
+                        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                            val fontInfo = buildString {
+                                append("${selectedRun.fontSize.toInt()}pt")
+                                selectedRun.fontName?.substringAfter('+')?.let { append(" · $it") }
+                            }
+                            Text(
+                                text = if (selectedRun.editable) "Editing page ${selectedRun.pageIndex + 1} · $fontInfo"
+                                else "This text can't be edited (it's drawn inside a form or pattern)",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedTextField(
+                                    value = editText,
+                                    onValueChange = { editText = it },
+                                    modifier = Modifier.weight(1f),
+                                    singleLine = true,
+                                    enabled = selectedRun.editable && !uiState.isApplyingEdit,
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                                    keyboardActions = KeyboardActions(onDone = { applyEdit() })
+                                )
+                                if (uiState.isApplyingEdit) {
+                                    CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+                                } else {
+                                    IconButton(onClick = { viewModel.selectTextRun(null) }) {
+                                        Icon(Icons.Default.Close, contentDescription = "Cancel")
+                                    }
+                                    Button(
+                                        enabled = selectedRun.editable && editText != selectedRun.text,
+                                        onClick = { applyEdit() }
+                                    ) { Text("Apply") }
+                                }
+                            }
+                        }
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                } else if (uiState.activeTool == ToolType.FILL_FORM) {
+                    val widget = uiState.formWidgets?.values?.flatten()?.find { it.id == uiState.selectedFormWidgetId }
+                    var formText by remember(widget?.id, widget?.value) { mutableStateOf(widget?.value ?: "") }
+                    val reportForm: (Boolean, String?) -> Unit = { ok, msg ->
+                        if (!ok) snackbarMessage = "Couldn't update field: $msg"
+                    }
+                    val isText = widget != null && widget.type == FormFieldType.TEXT && !widget.readOnly
+                    // Applies pending text (if any), then moves to the neighbouring field. The target is
+                    // resolved first because the field list is reloaded after every edit.
+                    val goTo = { delta: Int ->
+                        val target = viewModel.adjacentFormWidget(widget?.id, delta)
+                        if (isText && widget != null && formText != widget.value) {
+                            viewModel.applyFormEdit(context, FormEdit.SetText(widget.fieldName, formText)) { ok, msg ->
+                                reportForm(ok, msg)
+                                if (ok) viewModel.selectFormWidget(target?.id)
+                            }
+                        } else {
+                            viewModel.selectFormWidget(target?.id)
+                        }
+                    }
+                    val fieldCount = uiState.formWidgets?.values?.sumOf { it.size } ?: 0
+                    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                        Text(
+                            text = when {
+                                widget == null -> if (uiState.formWidgets == null) "Loading form…" else "Tap a field to fill it · $fieldCount fields"
+                                else -> {
+                                    // One field drawn in several places shares a single value by PDF design.
+                                    val places = uiState.formWidgets?.values?.sumOf { list ->
+                                        list.count { it.fieldName == widget.fieldName }
+                                    } ?: 1
+                                    widget.fieldName.substringAfterLast('.') +
+                                        (if (widget.required) " *" else "") +
+                                        (if (places > 1 && widget.type != FormFieldType.RADIO) " · same field appears $places times, they share one value" else "")
+                                }
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (isText && widget != null) {
+                                OutlinedTextField(
+                                    value = formText,
+                                    onValueChange = { v -> formText = if (widget.maxLength > 0) v.take(widget.maxLength) else v },
+                                    modifier = Modifier.weight(1f),
+                                    singleLine = !widget.multiline,
+                                    maxLines = if (widget.multiline) 4 else 1,
+                                    enabled = !uiState.isApplyingEdit,
+                                    visualTransformation = if (widget.password) PasswordVisualTransformation() else VisualTransformation.None,
+                                    keyboardOptions = KeyboardOptions(imeAction = if (widget.multiline) ImeAction.Default else ImeAction.Next),
+                                    keyboardActions = KeyboardActions(onNext = { goTo(1) })
+                                )
+                            } else {
+                                Text(
+                                    text = when (widget?.type) {
+                                        FormFieldType.CHECKBOX, FormFieldType.RADIO -> "Tap the box on the page to toggle it"
+                                        FormFieldType.CHOICE -> "Tap the field on the page to choose an option"
+                                        FormFieldType.SIGNATURE -> "Tap the field on the page to sign"
+                                        else -> if (widget?.readOnly == true) "This field is read-only" else ""
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            if (uiState.isApplyingEdit) {
+                                CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+                            } else {
+                                IconButton(onClick = { goTo(-1) }, enabled = fieldCount > 0) {
+                                    Icon(Icons.Default.ArrowBack, contentDescription = "Previous field")
+                                }
+                                IconButton(onClick = { goTo(1) }, enabled = fieldCount > 0) {
+                                    Icon(Icons.Default.ArrowForward, contentDescription = "Next field")
+                                }
+                                if (isText && widget != null) {
+                                    Button(
+                                        enabled = formText != widget.value,
+                                        onClick = {
+                                            viewModel.applyFormEdit(context, FormEdit.SetText(widget.fieldName, formText), reportForm)
+                                        }
+                                    ) { Text("Apply") }
+                                }
+                            }
+                        }
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                } else if (uiState.activeTool != ToolType.VIEW) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -421,73 +601,19 @@ fun PdfViewerScreen(viewModel: PdfViewModel) {
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 }
 
-                NavigationBar(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainer
-                ) {
-                    NavigationBarItem(
-                        selected = uiState.activeTool == ToolType.VIEW,
-                        onClick = {
-                            viewModel.setTool(ToolType.VIEW)
-                            unselectAllTextboxes()
-                        },
-                        icon = { Icon(Icons.Default.PanTool, contentDescription = "View") },
-                        label = { Text("View") }
-                    )
-                    NavigationBarItem(
-                        selected = uiState.activeTool == ToolType.PEN,
-                        onClick = {
-                            viewModel.setTool(ToolType.PEN)
-                            unselectAllTextboxes()
-                        },
-                        icon = { Icon(Icons.Default.Edit, contentDescription = "Pen") },
-                        label = { Text("Pen") }
-                    )
-                    NavigationBarItem(
-                        selected = uiState.activeTool == ToolType.HIGHLIGHTER,
-                        onClick = {
-                            viewModel.setTool(ToolType.HIGHLIGHTER)
-                            unselectAllTextboxes()
-                        },
-                        icon = { Icon(Icons.Default.Highlight, contentDescription = "Highlighter") },
-                        label = { Text("Highlight") }
-                    )
-                    NavigationBarItem(
-                        selected = uiState.activeTool == ToolType.TEXT,
-                        onClick = {
-                            viewModel.setTool(ToolType.TEXT)
-                            unselectAllTextboxes()
-                        },
-                        icon = { Icon(Icons.Default.TextFields, contentDescription = "Text") },
-                        label = { Text("Text") }
-                    )
-                    NavigationBarItem(
-                        selected = uiState.activeTool == ToolType.BOX_TEXT,
-                        onClick = {
-                            viewModel.setTool(ToolType.BOX_TEXT)
-                            unselectAllTextboxes()
-                        },
-                        icon = { Icon(Icons.Default.BorderAll, contentDescription = "Boxes") },
-                        label = { Text("Boxes") }
-                    )
-                    NavigationBarItem(
-                        selected = uiState.activeTool == ToolType.IMAGE,
-                        onClick = {
-                            viewModel.setTool(ToolType.IMAGE)
-                            unselectAllTextboxes()
-                        },
-                        icon = { Icon(Icons.Default.Image, contentDescription = "Image") },
-                        label = { Text("Image") }
-                    )
-                    NavigationBarItem(
-                        selected = uiState.activeTool == ToolType.ERASER,
-                        onClick = {
-                            viewModel.setTool(ToolType.ERASER)
-                            unselectAllTextboxes()
-                        },
-                        icon = { Icon(Icons.Default.Clear, contentDescription = "Eraser") },
-                        label = { Text("Erase") }
-                    )
-                }
+                ToolStrip(
+                    activeTool = uiState.activeTool,
+                    onSelect = { tool ->
+                        viewModel.setTool(tool)
+                        unselectAllTextboxes()
+                    },
+                    onOpenPages = {
+                        unselectAllTextboxes()
+                        showPageManager = true
+                    },
+                    pagesEnabled = uiState.pageCount > 0,
+                    hasForm = uiState.hasForm
+                )
             }
         }
     ) { innerPadding ->
@@ -516,6 +642,31 @@ fun PdfViewerScreen(viewModel: PdfViewModel) {
                 }
             } else {
                 val listState = rememberLazyListState()
+
+                // Keep the selected text visible (e.g. above the keyboard) while it is being edited.
+                LaunchedEffect(uiState.selectedTextRunId, uiState.selectedFormWidgetId, listState.layoutInfo.viewportSize.height) {
+                    val run = uiState.textRuns.values.flatten().find { it.id == uiState.selectedTextRunId }
+                    val widget = uiState.formWidgets?.values?.flatten()?.find { it.id == uiState.selectedFormWidgetId }
+                    val (pageIdx, top, height) = when {
+                        run != null -> Triple(run.pageIndex, run.y, run.height)
+                        widget != null -> Triple(widget.pageIndex, widget.y, widget.height)
+                        else -> return@LaunchedEffect
+                    }
+                    val item = listState.layoutInfo.visibleItemsInfo.find { it.index == pageIdx }
+                    if (item == null) {
+                        // Target page isn't on screen (e.g. Next jumped to another page).
+                        listState.animateScrollToItem(pageIdx)
+                        return@LaunchedEffect
+                    }
+                    val viewport = listState.layoutInfo.viewportSize.height
+                    val runTop = (top * item.size).toInt()
+                    val runBottom = ((top + height) * item.size).toInt()
+                    val runTopOnScreen = item.offset + runTop
+                    val runBottomOnScreen = item.offset + runBottom
+                    if (runTopOnScreen < 0 || runBottomOnScreen > viewport) {
+                        listState.animateScrollToItem(pageIdx, (runTop - viewport / 3).coerceAtLeast(0))
+                    }
+                }
 
                 LaunchedEffect(listState) {
                     snapshotFlow { listState.firstVisibleItemIndex }.collect { index ->
@@ -594,8 +745,58 @@ fun PdfViewerScreen(viewModel: PdfViewModel) {
                                 imagePickerLauncher.launch("image/*")
                             },
                             onAddBoxTextRequested = onAddBoxTextRequested,
-                            onEditBoxTextRequested = onEditBoxTextRequested
+                            onEditBoxTextRequested = onEditBoxTextRequested,
+                            onFormWidgetTapped = { w ->
+                                viewModel.selectFormWidget(w.id)
+                                val report: (Boolean, String?) -> Unit = { ok, msg ->
+                                    if (!ok) snackbarMessage = "Couldn't update field: $msg"
+                                }
+                                when {
+                                    w.readOnly -> snackbarMessage = "This field is read-only"
+                                    w.type == FormFieldType.CHECKBOX ->
+                                        viewModel.applyFormEdit(context, FormEdit.SetChecked(w.fieldName, !w.checked), report)
+                                    w.type == FormFieldType.RADIO ->
+                                        if (!w.checked && w.onValue != null) {
+                                            viewModel.applyFormEdit(context, FormEdit.SelectRadio(w.fieldName, w.onValue), report)
+                                        }
+                                    w.type == FormFieldType.CHOICE -> choiceDialogWidget = w
+                                    w.type == FormFieldType.SIGNATURE -> {
+                                        pendingSignaturePage = w.pageIndex
+                                        signatureTarget = w
+                                        showSignaturePicker = true
+                                    }
+                                    else -> Unit // text: edited in the bar below
+                                }
+                            }
                         )
+                    }
+                }
+            }
+
+            if (uiState.hasForm && uiState.activeTool != ToolType.FILL_FORM && !formBannerDismissed && !uiState.isLoading) {
+                Card(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(12.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(start = 16.dp, end = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Default.Assignment, contentDescription = null)
+                        Text(
+                            text = "Fillable form detected",
+                            modifier = Modifier.padding(horizontal = 12.dp),
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        TextButton(onClick = {
+                            viewModel.setTool(ToolType.FILL_FORM)
+                            unselectAllTextboxes()
+                        }) { Text("Fill form") }
+                        IconButton(onClick = { formBannerDismissed = true }) {
+                            Icon(Icons.Default.Close, contentDescription = "Dismiss")
+                        }
                     }
                 }
             }
@@ -813,10 +1014,52 @@ fun PdfViewerScreen(viewModel: PdfViewModel) {
         )
     }
 
+    choiceDialogWidget?.let { w ->
+        AlertDialog(
+            onDismissRequest = { choiceDialogWidget = null },
+            title = { Text(w.fieldName.substringAfterLast('.')) },
+            text = {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    w.options.forEachIndexed { i, option ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    choiceDialogWidget = null
+                                    val export = w.optionValues.getOrElse(i) { option }
+                                    viewModel.applyFormEdit(context, FormEdit.SetChoice(w.fieldName, export)) { ok, msg ->
+                                        if (!ok) snackbarMessage = "Couldn't update field: $msg"
+                                    }
+                                }
+                                .padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(selected = option == w.value, onClick = null)
+                            Text(option, modifier = Modifier.padding(start = 12.dp))
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { choiceDialogWidget = null }) { Text("Cancel") } }
+        )
+    }
+
+    if (showPageManager) {
+        PageManagerScreen(
+            viewModel = viewModel,
+            uiState = uiState,
+            onDismiss = { showPageManager = false }
+        )
+    }
+
     if (showSignaturePicker) {
         SignaturePickerDialog(
             uiState = uiState,
-            onDismiss = { showSignaturePicker = false },
+            onDismiss = {
+                showSignaturePicker = false
+                signatureTarget = null
+            },
             onCreateNew = {
                 showSignaturePicker = false
                 showSignaturePad = true
@@ -833,7 +1076,10 @@ fun PdfViewerScreen(viewModel: PdfViewModel) {
 
     if (showSignaturePad) {
         SignaturePadDialog(
-            onDismiss = { showSignaturePad = false },
+            onDismiss = {
+                showSignaturePad = false
+                signatureTarget = null
+            },
             onSave = { bitmap ->
                 viewModel.saveSignature(context, bitmap) { uriString ->
                     placeSignature(uriString)
@@ -841,6 +1087,80 @@ fun PdfViewerScreen(viewModel: PdfViewModel) {
                 }
             }
         )
+    }
+}
+
+private data class ToolEntry(val tool: ToolType, val icon: ImageVector, val label: String)
+
+private val toolEntries = listOf(
+    ToolEntry(ToolType.VIEW, Icons.Default.PanTool, "View"),
+    ToolEntry(ToolType.EDIT_TEXT, Icons.Default.EditNote, "Edit Text"),
+    ToolEntry(ToolType.FILL_FORM, Icons.Default.Assignment, "Form"),
+    ToolEntry(ToolType.PEN, Icons.Default.Edit, "Pen"),
+    ToolEntry(ToolType.HIGHLIGHTER, Icons.Default.Highlight, "Highlight"),
+    ToolEntry(ToolType.TEXT, Icons.Default.TextFields, "Text"),
+    ToolEntry(ToolType.BOX_TEXT, Icons.Default.BorderAll, "Boxes"),
+    ToolEntry(ToolType.IMAGE, Icons.Default.Image, "Image"),
+    ToolEntry(ToolType.ERASER, Icons.Default.Clear, "Erase")
+)
+
+/** Horizontally scrollable tool picker; fits any number of tools without crowding. */
+@Composable
+private fun ToolStrip(
+    activeTool: ToolType,
+    onSelect: (ToolType) -> Unit,
+    onOpenPages: () -> Unit,
+    pagesEnabled: Boolean,
+    hasForm: Boolean
+) {
+    val scroll = rememberScrollState()
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .horizontalScroll(scroll)
+            .padding(horizontal = 8.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        for (entry in toolEntries.filter { it.tool != ToolType.FILL_FORM || hasForm }) {
+            val selected = entry.tool == activeTool
+            Column(
+                modifier = Modifier
+                    .width(72.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
+                    .clickable { onSelect(entry.tool) }
+                    .padding(vertical = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Icon(
+                    imageVector = entry.icon,
+                    contentDescription = entry.label,
+                    tint = if (selected) MaterialTheme.colorScheme.onSecondaryContainer
+                    else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = entry.label,
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1,
+                    color = if (selected) MaterialTheme.colorScheme.onSecondaryContainer
+                    else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        // Not a drawing tool: opens the page manager.
+        Column(
+            modifier = Modifier
+                .width(72.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .clickable(enabled = pagesEnabled, onClick = onOpenPages)
+                .padding(vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            val tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (pagesEnabled) 1f else 0.38f)
+            Icon(Icons.Default.GridView, contentDescription = "Pages", tint = tint)
+            Text("Pages", style = MaterialTheme.typography.labelSmall, maxLines = 1, color = tint)
+        }
     }
 }
 
@@ -1075,7 +1395,8 @@ fun PdfPageView(
     onEditTextRequested: (Annotation.TextAnnotation) -> Unit,
     onAddImageBoxRequested: (Rect, Int) -> Unit,
     onAddBoxTextRequested: (Offset, Int) -> Unit,
-    onEditBoxTextRequested: (Annotation.BoxTextAnnotation) -> Unit
+    onEditBoxTextRequested: (Annotation.BoxTextAnnotation) -> Unit,
+    onFormWidgetTapped: (FormWidget) -> Unit = {}
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -1091,13 +1412,30 @@ fun PdfPageView(
     var offsetX by remember(pageIndex) { mutableStateOf(0f) }
     var offsetY by remember(pageIndex) { mutableStateOf(0f) }
 
+    // The gesture handler below is only restarted when the tool/zoom changes, so read these via
+    // updated state; otherwise a finished stroke would use the color/width from when the tool was picked.
+    val latestTool by rememberUpdatedState(uiState.activeTool)
+    val latestColor by rememberUpdatedState(uiState.currentColor)
+    val latestStrokeWidth by rememberUpdatedState(uiState.strokeWidth)
+    val latestLayoutWidth by rememberUpdatedState(layoutWidth)
+    val latest_onSpotTapped by rememberUpdatedState(onSpotTapped)
+    val latest_onAddTextBoxRequested by rememberUpdatedState(onAddTextBoxRequested)
+    val latest_onAddImageBoxRequested by rememberUpdatedState(onAddImageBoxRequested)
+    val latest_onAddBoxTextRequested by rememberUpdatedState(onAddBoxTextRequested)
+    val latest_onFormWidgetTapped by rememberUpdatedState(onFormWidgetTapped)
+
     val pageSize = uiState.pageSizes.getOrNull(pageIndex) ?: PdfPageSize(595, 842)
     val aspect = pageSize.width.toFloat() / pageSize.height.toFloat()
 
-    LaunchedEffect(pageIndex, pageSize.width, pageSize.height) {
+    LaunchedEffect(pageIndex, pageSize.width, pageSize.height, uiState.documentVersion) {
         withContext(Dispatchers.IO) {
             bitmap = viewModel.renderPageToBitmap(pageIndex, 1400)
         }
+    }
+
+    LaunchedEffect(pageIndex, uiState.activeTool, uiState.documentVersion) {
+        if (uiState.activeTool == ToolType.FILL_FORM) viewModel.loadFormWidgets()
+        if (uiState.activeTool == ToolType.EDIT_TEXT) viewModel.loadTextRuns(pageIndex)
     }
 
     val mapScreenToNormalized: (Offset) -> Offset = { screenOffset ->
@@ -1162,17 +1500,17 @@ fun PdfPageView(
                                         val annotation = Annotation.PathAnnotation(
                                             pageIndex = pageIndex,
                                             points = currentPathPoints,
-                                            color = if (uiState.activeTool == ToolType.HIGHLIGHTER) {
-                                                uiState.currentColor.copy(alpha = 0.4f)
+                                            color = if (latestTool == ToolType.HIGHLIGHTER) {
+                                                latestColor.copy(alpha = 0.4f)
                                             } else {
-                                                uiState.currentColor
+                                                latestColor
                                             },
-                                            strokeWidth = if (uiState.activeTool == ToolType.HIGHLIGHTER) {
-                                                (uiState.strokeWidth * 2.5f) / layoutWidth
+                                            strokeWidth = if (latestTool == ToolType.HIGHLIGHTER) {
+                                                (latestStrokeWidth * 2.5f) / latestLayoutWidth
                                             } else {
-                                                uiState.strokeWidth / layoutWidth
+                                                latestStrokeWidth / latestLayoutWidth
                                             },
-                                            isHighlighter = uiState.activeTool == ToolType.HIGHLIGHTER
+                                            isHighlighter = latestTool == ToolType.HIGHLIGHTER
                                         )
                                         viewModel.addAnnotation(pageIndex, annotation)
                                         currentPathPoints = emptyList()
@@ -1189,7 +1527,7 @@ fun PdfPageView(
                                 val up = waitForUpOrCancellation()
                                 if (up != null && !up.isConsumed) {
                                     val norm = mapScreenToNormalized(up.position)
-                                    onAddTextBoxRequested(norm, pageIndex)
+                                    latest_onAddTextBoxRequested(norm, pageIndex)
                                 }
                             }
                         }
@@ -1199,7 +1537,7 @@ fun PdfPageView(
                                 val up = waitForUpOrCancellation()
                                 if (up != null && !up.isConsumed) {
                                     val norm = mapScreenToNormalized(up.position)
-                                    onAddBoxTextRequested(norm, pageIndex)
+                                    latest_onAddBoxTextRequested(norm, pageIndex)
                                 }
                             }
                         }
@@ -1224,7 +1562,7 @@ fun PdfPageView(
                                     val up = waitForUpOrCancellation()
                                     if (up != null && !up.isConsumed) {
                                         val norm = mapScreenToNormalized(up.position)
-                                        onSpotTapped(norm, pageIndex)
+                                        latest_onSpotTapped(norm, pageIndex)
                                     }
                                 }
                             }
@@ -1252,7 +1590,7 @@ fun PdfPageView(
                                         val width = max(0.08f, abs(currNorm.x - startNorm.x))
                                         val height = max(0.06f, abs(currNorm.y - startNorm.y))
                                         val rect = Rect(x, y, x + width, y + height)
-                                        onAddImageBoxRequested(rect, pageIndex)
+                                        latest_onAddImageBoxRequested(rect, pageIndex)
                                     }
                                 },
                                 onDragCancel = {
@@ -1260,6 +1598,27 @@ fun PdfPageView(
                                     dragCurrentOffset = null
                                 }
                             )
+                        }
+                        ToolType.FILL_FORM -> {
+                            awaitEachGesture {
+                                awaitFirstDown(requireUnconsumed = false)
+                                val up = waitForUpOrCancellation()
+                                if (up != null && !up.isConsumed) {
+                                    val norm = mapScreenToNormalized(up.position)
+                                    val w = viewModel.findFormWidgetAt(pageIndex, norm.x, norm.y)
+                                    if (w != null) latest_onFormWidgetTapped(w) else viewModel.selectFormWidget(null)
+                                }
+                            }
+                        }
+                        ToolType.EDIT_TEXT -> {
+                            awaitEachGesture {
+                                awaitFirstDown(requireUnconsumed = false)
+                                val up = waitForUpOrCancellation()
+                                if (up != null && !up.isConsumed) {
+                                    val norm = mapScreenToNormalized(up.position)
+                                    viewModel.selectTextRun(viewModel.findTextRunAt(pageIndex, norm.x, norm.y)?.id)
+                                }
+                            }
                         }
                         ToolType.ERASER -> {
                             awaitEachGesture {
@@ -1289,6 +1648,33 @@ fun PdfPageView(
             )
 
             Canvas(modifier = Modifier.fillMaxSize()) {
+                if (uiState.activeTool == ToolType.FILL_FORM) {
+                    for (w in uiState.formWidgets?.get(pageIndex).orEmpty()) {
+                        val topLeft = Offset(w.x * size.width, w.y * size.height)
+                        val boxSize = androidx.compose.ui.geometry.Size(w.width * size.width, w.height * size.height)
+                        val base = when {
+                            w.readOnly -> Color(0xFF9E9E9E)
+                            w.type == FormFieldType.SIGNATURE -> Color(0xFFFF9800)
+                            w.required -> Color(0xFFE53935)
+                            else -> Color(0xFF2196F3)
+                        }
+                        val selected = w.id == uiState.selectedFormWidgetId
+                        drawRect(base.copy(alpha = if (selected) 0.30f else 0.12f), topLeft, boxSize)
+                        drawRect(base, topLeft, boxSize, style = Stroke(width = (if (selected) 2.5.dp else 1.dp).toPx()))
+                    }
+                }
+                if (uiState.activeTool == ToolType.EDIT_TEXT) {
+                    for (run in uiState.textRuns[pageIndex].orEmpty()) {
+                        val topLeft = Offset(run.x * size.width, run.y * size.height)
+                        val runSize = androidx.compose.ui.geometry.Size(run.width * size.width, run.height * size.height)
+                        if (run.id == uiState.selectedTextRunId) {
+                            drawRect(Color(0x552196F3), topLeft, runSize)
+                            drawRect(Color(0xFF2196F3), topLeft, runSize, style = Stroke(width = 2.dp.toPx()))
+                        } else {
+                            drawRect(Color(0x66FFB300), topLeft, runSize, style = Stroke(width = 1.dp.toPx()))
+                        }
+                    }
+                }
                 val annotations = uiState.annotations[pageIndex] ?: emptyList()
                 for (ann in annotations) {
                     if (ann is Annotation.PathAnnotation) {

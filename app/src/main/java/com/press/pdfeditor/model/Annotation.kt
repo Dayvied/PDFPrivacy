@@ -10,8 +10,32 @@ enum class ToolType {
     TEXT,
     BOX_TEXT,
     IMAGE,
-    ERASER
+    ERASER,
+    EDIT_TEXT,
+    FILL_FORM
 }
+
+/**
+ * A line of existing text extracted from the PDF page. NOT an overlay annotation: it describes
+ * document content that can be edited in place. x, y, width, height, baselineY are fractions of the
+ * displayed page (0..1, origin top-left); fontSize is in PDF points.
+ */
+data class PdfTextRun(
+    val id: String,
+    val pageIndex: Int,
+    val text: String,
+    val x: Float,
+    val y: Float,
+    val width: Float,
+    val height: Float,
+    val baselineY: Float,
+    val fontSize: Float,
+    val fontName: String?,
+    /** Ordinals of the page-level content-stream operators (Tj/TJ/'/\") that draw this run. */
+    val opIndices: List<Int> = emptyList(),
+    /** False when part of the run is drawn inside a form XObject / pattern, which we can't rewrite. */
+    val editable: Boolean = true
+)
 
 sealed class Annotation {
     abstract val id: String

@@ -322,7 +322,11 @@ fun PdfViewerScreen(viewModel: PdfViewModel) {
                     }
                 },
                 actions = {
-                    IconButton(onClick = { showSignaturePicker = true }) {
+                    IconButton(onClick = {
+                        pendingSignaturePage = uiState.currentPage
+                        pendingSignatureSpot = null
+                        showSignaturePicker = true
+                    }) {
                         Icon(Icons.Default.Gesture, contentDescription = "Signatures")
                     }
                     IconButton(onClick = { openDocumentLauncher.launch(arrayOf("application/pdf")) }) {

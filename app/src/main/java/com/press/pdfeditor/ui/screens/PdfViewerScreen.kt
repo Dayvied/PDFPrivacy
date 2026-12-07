@@ -3,6 +3,12 @@ package com.press.pdfeditor.ui.screens
 import android.graphics.Bitmap
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.DocumentScanner
+import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.DropdownMenu
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -72,6 +78,9 @@ import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material3.AlertDialog
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
+import android.content.Context
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -169,7 +178,12 @@ fun PdfViewerScreen(viewModel: PdfViewModel) {
     // Form-filling state: a signature field being signed, a combo/list field being chosen, and the banner.
     var signatureTarget by remember { mutableStateOf<FormWidget?>(null) }
     var choiceDialogWidget by remember { mutableStateOf<FormWidget?>(null) }
+    var showOpenMenu by remember { mutableStateOf(false) }
+    var showScanCamera by remember { mutableStateOf(false) }
+    var showMoreMenu by remember { mutableStateOf(false) }
     var formBannerDismissed by remember(uiState.fileName) { mutableStateOf(false) }
+    var formScanning by remember(uiState.fileName) { mutableStateOf(false) }
+    var formSkipDismissed by remember(uiState.fileName) { mutableStateOf(false) }
     var showSignaturePicker by remember { mutableStateOf(false) }
     var showSignaturePad by remember { mutableStateOf(false) }
     var pendingSignatureSpot by remember { mutableStateOf<Offset?>(null) }
@@ -269,6 +283,68 @@ fun PdfViewerScreen(viewModel: PdfViewModel) {
         }
     }
 
+    val scanScope = rememberCoroutineScope()
+    var scanTipVisible by remember { mutableStateOf(false) }
+    var scanChecking by remember { mutableStateOf(false) }
+    // A finished scan waiting for the user to decide because some pages look blurry.
+    var pendingScan by remember { mutableStateOf<Pair<Uri, List<Int>>?>(null) }
+
+    fun openScan(pdfUri: Uri) {
+        val stamp = java.text.SimpleDateFormat("yyyy-MM-dd_HHmm", java.util.Locale.US).format(java.util.Date())
+        viewModel.loadPdfFromUri(context, pdfUri, "Scan_$stamp.pdf")
+        snackbarMessage = "Scan opened. Sign or annotate, then tap Save."
+    }
+
+    val scanLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        if (result.resultCode == android.app.Activity.RESULT_OK) {
+            val scan = com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
+                .fromActivityResultIntent(result.data)
+            val pdfUri = scan?.pdf?.uri
+            if (pdfUri == null) {
+                snackbarMessage = "The scan didn't produce a PDF. Please try again."
+            } else {
+                val pageImages = scan.pages?.map { it.imageUri }.orEmpty()
+                scanChecking = true
+                scanScope.launch {
+                    val blurry = withContext(Dispatchers.Default) {
+                        pageImages.mapIndexedNotNull { i, uri ->
+                            if (com.press.pdfeditor.util.ImageSharpness.analyze(context, uri)?.blurry == true) i + 1 else null
+                        }
+                    }
+                    scanChecking = false
+                    if (blurry.isEmpty()) openScan(pdfUri) else pendingScan = pdfUri to blurry
+                }
+            }
+        }
+    }
+
+    fun startScan() {
+        val activity = generateSequence(context) { (it as? android.content.ContextWrapper)?.baseContext }
+            .filterIsInstance<android.app.Activity>().firstOrNull()
+        if (activity == null) {
+            snackbarMessage = "Scanner unavailable"
+            return
+        }
+        val options = com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions.Builder()
+            .setGalleryImportAllowed(true)
+            .setPageLimit(25)
+            .setResultFormats(
+                com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions.RESULT_FORMAT_PDF,
+                com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions.RESULT_FORMAT_JPEG
+            )
+            .setScannerMode(com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions.SCANNER_MODE_FULL)
+            .build()
+        com.google.mlkit.vision.documentscanner.GmsDocumentScanning.getClient(options)
+            .getStartScanIntent(activity)
+            .addOnSuccessListener { sender -> scanLauncher.launch(IntentSenderRequest.Builder(sender).build()) }
+            .addOnFailureListener {
+                snackbarMessage = "Document scanner isn't available on this device (it needs Google Play services). " +
+                    "You can still open a PDF with the folder button."
+            }
+    }
+
     val saveDocumentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/pdf")
     ) { uri: Uri? ->
@@ -327,6 +403,84 @@ fun PdfViewerScreen(viewModel: PdfViewModel) {
         }
     }
 
+    if (showScanCamera) {
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = { },
+            properties = androidx.compose.ui.window.DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false,
+                dismissOnBackPress = false,
+                dismissOnClickOutside = false
+            )
+        ) {
+            com.press.pdfeditor.ui.screens.DocumentScanScreen(
+                onFinished = { uri ->
+                    showScanCamera = false
+                    openScan(uri)
+                },
+                onCancel = { showScanCamera = false }
+            )
+        }
+    }
+
+    if (scanTipVisible) {
+        AlertDialog(
+            onDismissRequest = { scanTipVisible = false },
+            title = { Text("Quick scan tips") },
+            text = {
+                Text(
+                    "• Put the page on a flat, well-lit surface.\n" +
+                        "• If the scanner takes the photo too early, tap Manual, hold steady for a second, then press the shutter.\n" +
+                        "• After each shot you can Retake it.\n\n" +
+                        "Blurry pages are detected automatically and you'll be offered a rescan."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    scanTipVisible = false
+                    context.getSharedPreferences("scanner", Context.MODE_PRIVATE).edit().putBoolean("tip_seen", true).apply()
+                    startScan()
+                }) { Text("Start scanning") }
+            },
+            dismissButton = { TextButton(onClick = { scanTipVisible = false }) { Text("Cancel") } }
+        )
+    }
+
+    pendingScan?.let { (pdfUri, pages) ->
+        val which = if (pages.size == 1) "Page ${pages[0]} looks" else "Pages ${pages.joinToString(", ")} look"
+        AlertDialog(
+            onDismissRequest = { },
+            title = { Text("Scan may be blurry") },
+            text = { Text("$which blurry, which can make the text hard to read. Rescan for a clearer result?") },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingScan = null
+                    startScan()
+                }) { Text("Rescan") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    pendingScan = null
+                    openScan(pdfUri)
+                }) { Text("Keep anyway") }
+            }
+        )
+    }
+
+    if (scanChecking) {
+        AlertDialog(
+            onDismissRequest = { },
+            confirmButton = { },
+            text = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+                    Spacer(modifier = Modifier.width(16.dp))
+                    Text("Checking scan quality…")
+                }
+            }
+        )
+    }
+
     LaunchedEffect(Unit) {
         if (uiState.pageCount == 0) {
             viewModel.loadSamplePdf(context)
@@ -341,7 +495,8 @@ fun PdfViewerScreen(viewModel: PdfViewModel) {
                         Text(
                             text = uiState.fileName,
                             style = MaterialTheme.typography.titleMedium,
-                            maxLines = 1
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                         )
                         if (uiState.pageCount > 0) {
                             Text(
@@ -360,8 +515,37 @@ fun PdfViewerScreen(viewModel: PdfViewModel) {
                     }) {
                         Icon(Icons.Default.Gesture, contentDescription = "Signatures")
                     }
-                    IconButton(onClick = { openDocumentLauncher.launch(arrayOf("application/pdf")) }) {
-                        Icon(Icons.Default.FolderOpen, contentDescription = "Open PDF")
+                    Box {
+                        IconButton(onClick = { showOpenMenu = true }) {
+                            Icon(Icons.Default.FolderOpen, contentDescription = "Open or scan")
+                        }
+                        DropdownMenu(expanded = showOpenMenu, onDismissRequest = { showOpenMenu = false }) {
+                            DropdownMenuItem(
+                                text = { Text("Open PDF file") },
+                                leadingIcon = { Icon(Icons.Default.FolderOpen, contentDescription = null) },
+                                onClick = {
+                                    showOpenMenu = false
+                                    openDocumentLauncher.launch(arrayOf("application/pdf"))
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Scan document") },
+                                leadingIcon = { Icon(Icons.Default.CameraAlt, contentDescription = null) },
+                                onClick = {
+                                    showOpenMenu = false
+                                    showScanCamera = true
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Quick scan (auto-detect edges)") },
+                                leadingIcon = { Icon(Icons.Default.DocumentScanner, contentDescription = null) },
+                                onClick = {
+                                    showOpenMenu = false
+                                    val prefs = context.getSharedPreferences("scanner", Context.MODE_PRIVATE)
+                                    if (prefs.getBoolean("tip_seen", false)) startScan() else scanTipVisible = true
+                                }
+                            )
+                        }
                     }
                     IconButton(onClick = {
                         val defaultName = "Annotated_${uiState.fileName}"
@@ -372,11 +556,21 @@ fun PdfViewerScreen(viewModel: PdfViewModel) {
                     IconButton(onClick = { viewModel.undoLastAnnotation() }) {
                         Icon(Icons.Default.Undo, contentDescription = "Undo")
                     }
-                    IconButton(onClick = {
-                        unselectAllTextboxes()
-                        viewModel.clearCurrentPageAnnotations()
-                    }) {
-                        Icon(Icons.Default.DeleteSweep, contentDescription = "Clear Page")
+                    Box {
+                        IconButton(onClick = { showMoreMenu = true }) {
+                            Icon(Icons.Default.MoreVert, contentDescription = "More")
+                        }
+                        DropdownMenu(expanded = showMoreMenu, onDismissRequest = { showMoreMenu = false }) {
+                            DropdownMenuItem(
+                                text = { Text("Clear annotations on this page") },
+                                leadingIcon = { Icon(Icons.Default.DeleteSweep, contentDescription = null) },
+                                onClick = {
+                                    showMoreMenu = false
+                                    unselectAllTextboxes()
+                                    viewModel.clearCurrentPageAnnotations()
+                                }
+                            )
+                        }
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -403,7 +597,10 @@ fun PdfViewerScreen(viewModel: PdfViewModel) {
                     }
                     if (selectedRun == null) {
                         Text(
-                            text = "Tap highlighted text on the page to edit it",
+                            text = if (uiState.textRuns[uiState.currentPage]?.isEmpty() == true)
+                                "No editable text on this page. Scanned pages are images, so Edit Text can't change them yet. " +
+                                    "Use Text or Boxes to add writing."
+                            else "Tap highlighted text on the page to edit it",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
@@ -769,6 +966,54 @@ fun PdfViewerScreen(viewModel: PdfViewModel) {
                                 }
                             }
                         )
+                    }
+                }
+            }
+
+            val skippedMb = uiState.formScanSkippedMb
+            if (skippedMb != null && !uiState.hasForm && !formSkipDismissed && !uiState.isLoading) {
+                Card(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(12.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
+                ) {
+                    Column(modifier = Modifier.padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 4.dp)) {
+                        Text(
+                            text = "Large file ($skippedMb MB)",
+                            style = MaterialTheme.typography.titleSmall
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Form-field detection was skipped to keep the app fast and avoid running out of memory. " +
+                                "You can still fill this document with the Text and Boxes tools, or try scanning anyway " +
+                                "(it may take a while).",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (formScanning) {
+                                CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                                Text("  Scanning…", style = MaterialTheme.typography.bodySmall)
+                            } else {
+                                TextButton(onClick = { formSkipDismissed = true }) { Text("Dismiss") }
+                                TextButton(onClick = {
+                                    formScanning = true
+                                    viewModel.scanForForm { found, error ->
+                                        formScanning = false
+                                        snackbarMessage = when {
+                                            error != null -> error
+                                            found -> "Fillable form found"
+                                            else -> "No fillable fields found in this file"
+                                        }
+                                        if (!found) formSkipDismissed = true
+                                    }
+                                }) { Text("Scan anyway") }
+                            }
+                        }
                     }
                 }
             }

@@ -64,6 +64,8 @@ data class PdfUiState(
     val selectedTextRunId: String? = null,
     /** True when the PDF has fillable AcroForm fields. */
     val hasForm: Boolean = false,
+    /** Size in MB when form detection was skipped because the file is large; null otherwise. */
+    val formScanSkippedMb: Int? = null,
     /** Per-page form widgets; null until loaded (and reset whenever the document file changes). */
     val formWidgets: Map<Int, List<FormWidget>>? = null,
     val selectedFormWidgetId: String? = null,
@@ -178,22 +180,40 @@ class PdfViewModel : ViewModel() {
 
     // ---- Fillable forms ---------------------------------------------------------------------------
 
-    /** Checks (off the main thread) whether the current file has fillable fields. Skipped for very large files. */
-    private fun detectForm() {
+    /**
+     * Checks (off the main thread) whether the current file has fillable fields. Large files are skipped
+     * automatically because PDFBox loads the whole document into memory; [scanForForm] can force it.
+     */
+    private fun detectForm(force: Boolean = false, onDone: ((Boolean, String?) -> Unit)? = null) {
         val file = currentFile ?: return
-        if (file.length() > MAX_FORM_SCAN_BYTES) return
+        if (!force && file.length() > MAX_FORM_SCAN_BYTES) {
+            _uiState.update { it.copy(hasForm = false, formScanSkippedMb = (file.length() / (1024 * 1024)).toInt()) }
+            return
+        }
         viewModelScope.launch(Dispatchers.IO) {
+            var error: String? = null
             val has = try {
                 synchronized(pdfBoxLock) {
                     val doc = pdfBoxDoc ?: PDDocument.load(file).also { pdfBoxDoc = it }
                     PdfFormEngine.hasFillableFields(doc)
                 }
-            } catch (_: Exception) {
+            } catch (_: OutOfMemoryError) {
+                closePdfBoxDoc()
+                error = "This file is too large to scan on this device."
+                false
+            } catch (e: Exception) {
+                error = e.localizedMessage ?: "Couldn't scan this file."
                 false
             }
-            _uiState.update { it.copy(hasForm = has) }
+            if (currentFile == file) {
+                _uiState.update { it.copy(hasForm = has, formScanSkippedMb = if (has || error == null) null else it.formScanSkippedMb) }
+            }
+            onDone?.invoke(has, error)
         }
     }
+
+    /** User-requested scan for a large file. [onResult] gets (foundFields, errorMessage). */
+    fun scanForForm(onResult: (Boolean, String?) -> Unit) = detectForm(force = true, onDone = onResult)
 
     fun loadFormWidgets() {
         if (_uiState.value.formWidgets != null) return
@@ -543,9 +563,11 @@ class PdfViewModel : ViewModel() {
                         currentPage = 0,
                         pageSizes = sizes,
                         annotations = emptyMap(),
+                        documentVersion = it.documentVersion + 1,
                         textRuns = emptyMap(),
                         selectedTextRunId = null,
                         hasForm = false,
+                        formScanSkippedMb = null,
                         formWidgets = null,
                         selectedFormWidgetId = null
                     )

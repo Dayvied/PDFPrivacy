@@ -149,6 +149,21 @@ class PdfFormEngineTest {
         doc.close()
     }
 
+    /** A fillable form padded past the 30 MB scan limit, for checking the "large file" notice. */
+    @Test
+    fun writeLargeSampleForm() {
+        val doc = formPdf()
+        val big = com.tom_roush.pdfbox.pdmodel.common.PDStream(doc)
+        big.createOutputStream().use { out ->
+            val chunk = ByteArray(1024 * 1024)
+            java.util.Random(1).nextBytes(chunk)
+            repeat(32) { out.write(chunk) }
+        }
+        doc.getPage(0).cosObject.setItem(COSName.getPDFName("PaddingData"), big.cosObject)
+        doc.save(File(context.getExternalFilesDir(null), "large_form.pdf"))
+        doc.close()
+    }
+
     @Test
     fun detectsAllFieldTypesWithPageRects() {
         val doc = reload(formPdf())
